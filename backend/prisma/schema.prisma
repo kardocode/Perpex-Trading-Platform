@@ -49,28 +49,30 @@ enum Resolution {
 // models
 
 model Asset {
-  id              String            @id @default(uuid())
-  symbol          String            @unique
-  name            String
-  trades          Trade[]
-  orders          Order[]
-  positions       Position[]
-  historical_data Historical_Data[]
+  id               String            @id @default(uuid())
+  symbol           String            @unique
+  name             String
+  trades           Trade[]
+  orders           Order[]
+  positions        Position[]
+  closed_positions ClosedPosition[]
+  historical_data  Historical_Data[]
 }
 
 model User {
-  id             String     @id @default(uuid())
-  name           String
-  username       String?     @unique
-  img_url        String?
-  password       String?
-  total_deposit  Float      @default(0)
-  usdc           Float      @default(0)
-  funding_unpaid Float      @default(0)
-  bought         Trade[]    @relation("bought")
-  sold           Trade[]    @relation("sold")
-  orders         Order[]
-  positions      Position[]
+  id               String           @id @default(uuid())
+  name             String
+  username         String?          @unique
+  img_url          String?
+  password         String?
+  total_deposit    Float            @default(0)
+  usdc             Float            @default(0)
+  funding_unpaid   Float            @default(0)
+  bought           Trade[]          @relation("bought")
+  sold             Trade[]          @relation("sold")
+  orders           Order[]
+  positions        Position[]
+  closed_positions ClosedPosition[]
   
 }
 
@@ -128,6 +130,24 @@ model Position {
   user  User  @relation(fields: [userId], references: [id])
 
   @@index([userId, assetId])
+}
+
+model ClosedPosition {
+  id             String   @id @default(uuid())
+  userId         String
+  assetId        String
+  side           Side
+  entry_price    Float
+  exit_price     Float
+  quantity       Float
+  leverage       Int
+  realized_pnl   Float
+  closedAt       DateTime @default(now())
+
+  asset Asset @relation(fields: [assetId], references: [id])
+  user  User  @relation(fields: [userId], references: [id])
+
+  @@index([userId, closedAt(sort: Desc)])
 }
 
 // todo create order history. don't need position history.

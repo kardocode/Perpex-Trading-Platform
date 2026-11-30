@@ -9,6 +9,7 @@ import {
 	addTradeToDB,
 	appendUserBalanceInDB,
 	deletePositionFromDB,
+	addClosedPositionToDB,
 	updateLatestCandleToDB,
 	updateOrderInDB,
 	updatePositionInDB,
@@ -244,6 +245,21 @@ function makePosition(userId: User["id"], assetId: Asset["id"], side: Side, quan
 		adjustUsdc(user, profit);
 		databaseActions.push(() => appendUserBalanceInDB(user.id, profit));
 
+		// Record partial close in history
+		const partialClose = {
+			id: uuid(),
+			userId: user.id,
+			assetId: position.assetId,
+			side: position.side,
+			entry_price: position.average_price,
+			exit_price: price,
+			quantity,
+			leverage: position.leverage,
+			realized_pnl: profit,
+			closedAt: new Date(Date.now()),
+		};
+		databaseActions.push(() => addClosedPositionToDB(partialClose));
+
 		// price will be same
 		position.quantity -= quantity;
 		position.updatedAt = new Date(Date.now());
@@ -267,6 +283,21 @@ function makePosition(userId: User["id"], assetId: Asset["id"], side: Side, quan
 		}
 		adjustUsdc(user, profit);
 		databaseActions.push(() => appendUserBalanceInDB(user.id, profit));
+
+		// Record full close in history
+		const fullClose = {
+			id: uuid(),
+			userId: user.id,
+			assetId: position.assetId,
+			side: position.side,
+			entry_price: position.average_price,
+			exit_price: price,
+			quantity,
+			leverage: position.leverage,
+			realized_pnl: profit,
+			closedAt: new Date(Date.now()),
+		};
+		databaseActions.push(() => addClosedPositionToDB(fullClose));
 
 		position.quantity = 0;
 		position.average_price = 0;
@@ -302,6 +333,21 @@ function makePosition(userId: User["id"], assetId: Asset["id"], side: Side, quan
 		}
 		adjustUsdc(user, profit);
 		databaseActions.push(() => appendUserBalanceInDB(user.id, profit));
+
+		// Record the flipped-and-closed part in history
+		const flipClose = {
+			id: uuid(),
+			userId: user.id,
+			assetId: position.assetId,
+			side: position.side,
+			entry_price: position.average_price,
+			exit_price: price,
+			quantity: position.quantity,
+			leverage: position.leverage,
+			realized_pnl: profit,
+			closedAt: new Date(Date.now()),
+		};
+		databaseActions.push(() => addClosedPositionToDB(flipClose));
 
 		position.quantity = oppositeQuantity;
 		position.average_price = price;

@@ -1,4 +1,4 @@
-import { Asset, Order, Order_Status, Position, PrismaClient, PrismaPromise, Resolution, Trade, User } from "./generated/prisma/client.js";
+import { Asset, ClosedPosition, Order, Order_Status, Position, PrismaClient, PrismaPromise, Resolution, Trade, User } from "./generated/prisma/client.js";
 import { Candle, UserWithPositionsAndOpenOrders } from "./types.js";
 import { OrderWithRequiredPrice, TradeLite } from "../../shared/types.mjs";
 import configData from "../../shared/config.mjs"
@@ -54,6 +54,20 @@ export function deletePositionFromDB(position: Position) {
 		where: {
 			id: position.id,
 		},
+	});
+}
+
+export function addClosedPositionToDB(closedPosition: ClosedPosition) {
+	return prisma.closedPosition.create({
+		data: closedPosition,
+	});
+}
+
+export function getClosedPositionsFromDB(userId: User["id"]) {
+	return prisma.closedPosition.findMany({
+		where: { userId },
+		orderBy: { closedAt: "desc" },
+		take: 100,
 	});
 }
 

@@ -6,7 +6,8 @@ import { UserWithPositionsAndOpenOrders } from "./types.js";
 import { v4 as uuid } from "uuid";
 import { PlaceOrder } from "../../shared/types.mjs";
 import { getMarkPrice } from "./store/priceStore.js";
-import { getAllUsers } from "./store/userStore.js";
+import { getAllUsers, getPositionOfUser, getUser } from "./store/userStore.js";
+import { AppError } from "../../shared/error.mjs";
 // this array will include all the functions that will run and
 export let databaseActions: Array<() => PrismaPromise<any>>;
 
@@ -42,6 +43,55 @@ export async function placeOrder(clientOrder: PlaceOrder, userId: User["id"]) {
 export async function executeOrderCancellation(userId: User["id"], orderId: Order["id"]){
 	await runExchangeOperation(()=>{
 		cancelOrder(userId, orderId);
+	});
+}
+
+/**
+ * Close an open position (fully or partially) for a given user.
+ * Internally places a market order in the opposite direction.
+ *
+ * @param userId   - ID of the authenticated user
+ * @param assetId  - Asset whose position should be closed
+ * @param quantity - How much to close (must be <= current position size)
+ */
+export async function closePosition(userId: User["id"], assetId: string, quantity: number) {
+	await runExchangeOperation(() => {
+		const user = getUser(userId);
+		const position = getPositionOfUser(user, assetId);
+
+		if (!position) {
+			throw new AppError("No open position found for this asset.", 404);
+		}
+
+		if (quantity <= 0) {
+			throw new AppError("Close quantity must be greater than zero.", 422);
+		}
+
+		if (quantity > position.quantity) {
+			throw new AppError(
+				`Cannot close more than the current position size (${position.quantity}).`,
+				422
+			);
+		}
+
+		// Place a market order in the opposite direction to trigger the matching engine
+		const closeOrder: Order = {
+			id: uuid(),
+			type: Order_Type.MARKET,
+			status: Order_Status.OPEN,
+			side: position.side === Side.BID ? Side.ASK : Side.BID,
+			price: null,
+			quantity,
+			filled_quantity: 0,
+			average_filled_price: 0,
+			assetId,
+			userId,
+			leverage: position.leverage,
+			createdAt: new Date(Date.now()),
+			updatedAt: new Date(Date.now()),
+		};
+
+		matchingEngine(closeOrder, false);
 	});
 }
 

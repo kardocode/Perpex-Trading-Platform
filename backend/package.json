@@ -4,7 +4,8 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
+    "test": "vitest run",
+    "test:watch": "vitest",
     "clean": "rm -rf dist",
     "build": "npm run clean && tsc && npm run copy-generated ",
     "dev": "tsc-watch --onSuccess \"node ./dist/backend/src/index.js\"",
@@ -67,6 +68,8 @@
     "tsc-alias": "^1.8.16",
     "tsc-watch": "^7.1.1",
     "tsconfig-paths": "^4.2.0",
-    "typescript": "^5.8.3"
+    "typescript": "^5.8.3",
+    "vitest": "^2.0.0",
+    "@vitest/coverage-v8": "^2.0.0"
   }
 }

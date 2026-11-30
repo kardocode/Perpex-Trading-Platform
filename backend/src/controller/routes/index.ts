@@ -5,7 +5,9 @@ import chartRouter from "./chart/index.js";
 import userRouter from "./user/index.js";
 import depositRouter from "./deposit.js";
 import placeOrderRouter from "./place_order.js";
-import cancelOrderRouter from "./cancel_order.js"
+import cancelOrderRouter from "./cancel_order.js";
+import closePositionRouter from "./close_position.js";
+
 const router = Router();
 
 router.use("/auth", authRouter);
@@ -14,6 +16,7 @@ router.use("/chart", chartRouter);
 router.use("/user", userRouter);
 router.use("/deposit", depositRouter);
 router.use("/place-order", placeOrderRouter);
-router.use("/cancel-order", cancelOrderRouter)
+router.use("/cancel-order", cancelOrderRouter);
+router.use("/close-position", closePositionRouter);
 
 export default router;
