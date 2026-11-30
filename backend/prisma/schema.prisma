@@ -46,88 +46,157 @@ enum Resolution {
   ONE_DAY
 }
 
+enum Financial_Record_Type {
+  DEPOSIT
+  WITHDRAWAL
+  REALIZED_PNL
+  TRADING_FEE
+  FUNDING
+  LIQUIDATION
+}
+
 // models
 
 model Asset {
-  id              String            @id @default(uuid())
-  symbol          String            @unique
-  name            String
-  trades          Trade[]
-  orders          Order[]
-  positions       Position[]
-  historical_data Historical_Data[]
+  id                String            @id @default(uuid())
+  symbol            String            @unique
+  name              String
+  trades            Trade[]
+  orders            Order[]
+  positions         Position[]
+  historical_data   Historical_Data[]
+  financial_records Financial_Record[]
 }
 
 model User {
-  id             String     @id @default(uuid())
-  name           String
-  username       String?     @unique
-  img_url        String?
-  password       String?
-  total_deposit  Float      @default(0)
-  usdc           Float      @default(0)
-  funding_unpaid Float      @default(0)
-  bought         Trade[]    @relation("bought")
-  sold           Trade[]    @relation("sold")
-  orders         Order[]
-  positions      Position[]
-  
+  id                String             @id @default(uuid())
+  name              String
+  username          String?            @unique
+  img_url           String?
+  password          String?
+  total_deposit     Float              @default(0)
+  usdc              Float              @default(0)
+  funding_unpaid    Float              @default(0)
+  bought            Trade[]            @relation("bought")
+  sold              Trade[]            @relation("sold")
+  orders            Order[]
+  positions         Position[]
+  portfolio         Portfolio?
+  financial_records Financial_Record[]
 }
 
 model Trade {
-  id        String   @id @default(uuid())
-  buyerId   String
-  sellerId  String
-  price     Float
-  quantity  Float
-  assetId   String
-  createdAt DateTime @default(now())
+  id                String             @id @default(uuid())
+  buyerId           String
+  sellerId          String
+  price             Float
+  quantity          Float
+  assetId           String
+  createdAt         DateTime           @default(now())
 
-  asset  Asset @relation(fields: [assetId], references: [id])
-  buyer  User  @relation(name: "bought", fields: [buyerId], references: [id])
-  seller User  @relation(name: "sold", fields: [sellerId], references: [id])
+  asset             Asset              @relation(fields: [assetId], references: [id])
+  buyer             User               @relation(name: "bought", fields: [buyerId], references: [id])
+  seller            User               @relation(name: "sold", fields: [sellerId], references: [id])
+  financial_records Financial_Record[]
 
   @@index([createdAt(sort: Desc)])
 }
 
 // orderbook can be extracted from here open orders.
 model Order {
-  id                   String       @id @default(uuid())
+  id                   String             @id @default(uuid())
   type                 Order_Type
   status               Order_Status
   side                 Side
   price                Float?
   quantity             Float
-  filled_quantity      Float        @default(0)
-  average_filled_price Float        @default(0)
+  filled_quantity      Float              @default(0)
+  average_filled_price Float              @default(0)
   assetId              String
   userId               String
   leverage             Int
-  createdAt            DateTime     @default(now())
-  updatedAt            DateTime     @default(now())
+  createdAt            DateTime           @default(now())
+  updatedAt            DateTime           @default(now())
 
-  asset Asset @relation(fields: [assetId], references: [id])
+  asset             Asset              @relation(fields: [assetId], references: [id])
   // @@index(type: Hash, [status]) // for getting the order book. // but won't need because only useful incase of crash. at that time, just go through whole table.
-  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user              User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  financial_records Financial_Record[]
 
   @@index([userId, status, assetId])
 }
 
 model Position {
-  id            String   @id @default(uuid())
-  userId        String
-  assetId       String
-  side          Side
-  average_price Float
-  quantity      Float
-  leverage      Int
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @default(now())
+  id                String             @id @default(uuid())
+  userId            String
+  portfolioId       String?
+  assetId           String
+  side              Side
+  average_price     Float
+  quantity          Float
+  leverage          Int
+  realized_pnl      Float              @default(0)
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @default(now())
 
-  asset Asset @relation(fields: [assetId], references: [id])
-  user  User  @relation(fields: [userId], references: [id])
+  asset             Asset              @relation(fields: [assetId], references: [id])
+  user              User               @relation(fields: [userId], references: [id])
+  portfolio         Portfolio?         @relation(fields: [portfolioId], references: [id], onDelete: SetNull)
+  financial_records Financial_Record[]
 
   @@index([userId, assetId])
+  @@index([portfolioId])
+}
+
+model Portfolio {
+  id                 String             @id @default(uuid())
+  userId             String             @unique
+  account_balance    Float              @default(0)
+  available_balance  Float              @default(0)
+  locked_margin      Float              @default(0)
+  maintenance_margin Float              @default(0)
+  realized_pnl       Float              @default(0)
+  unrealized_pnl     Float              @default(0)
+  total_deposited    Float              @default(0)
+  total_withdrawn    Float              @default(0)
+  total_fees_paid    Float              @default(0)
+  total_funding_paid Float              @default(0)
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+
+  user              User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  positions         Position[]
+  financial_records Financial_Record[]
+}
+
+model Financial_Record {
+  id            String                @id @default(uuid())
+  userId        String
+  portfolioId   String
+  assetId       String?
+  orderId       String?
+  tradeId       String?
+  positionId    String?
+  type          Financial_Record_Type
+  amount        Float
+  balance_after Float
+  description   String?
+  createdAt     DateTime              @default(now())
+
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  portfolio Portfolio @relation(fields: [portfolioId], references: [id], onDelete: Cascade)
+  asset     Asset?    @relation(fields: [assetId], references: [id], onDelete: SetNull)
+  order     Order?    @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  trade     Trade?    @relation(fields: [tradeId], references: [id], onDelete: SetNull)
+  position  Position? @relation(fields: [positionId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt(sort: Desc)])
+  @@index([portfolioId, createdAt(sort: Desc)])
+  @@index([userId, type, createdAt(sort: Desc)])
+  @@index([assetId])
+  @@index([orderId])
+  @@index([tradeId])
+  @@index([positionId])
 }
 
 // todo create order history. don't need position history.
