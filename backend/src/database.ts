@@ -171,6 +171,25 @@ export function getUsersWithPositionsFromDB() {
 	});
 }
 
+export function getUserPortfolioFromDB(userId: User["id"]) {
+	return prisma.user.findUnique({
+		where: {
+			id: userId,
+		},
+		omit: {
+			password: true,
+		},
+		include: {
+			positions: true,
+			orders: {
+				where: {
+					status: Order_Status.OPEN,
+				},
+			},
+		},
+	});
+}
+
 export function getUserFromUsernameFromDB(username: string) {
 	return prisma.user.findUnique({
 		where: {
@@ -309,5 +328,29 @@ export function getTradeHistoryFromDB(assetId: Asset["id"], limit: number): Pris
 			createdAt: "desc",
 		},
 		take: limit,
+	});
+}
+
+export function getUserTradeHistoryFromDB(
+	userId: User["id"],
+	options?: { assetId?: Asset["id"]; limit?: number; offset?: number }
+) {
+	return prisma.trade.findMany({
+		where: {
+			OR: [{ buyerId: userId }, { sellerId: userId }],
+			...(options?.assetId ? { assetId: options.assetId } : {}),
+		},
+		include: {
+			asset: {
+				select: {
+					symbol: true,
+				},
+			},
+		},
+		orderBy: {
+			createdAt: "desc",
+		},
+		take: options?.limit ?? configData.trade_book_size,
+		skip: options?.offset ?? 0,
 	});
 }
