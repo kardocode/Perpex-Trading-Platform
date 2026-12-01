@@ -1,4 +1,15 @@
-import { Asset, Order, Order_Status, Position, PrismaClient, PrismaPromise, Resolution, Trade, User } from "./generated/prisma/client.js";
+import {
+	Asset,
+	Financial_Record_Type,
+	Order,
+	Order_Status,
+	Position,
+	PrismaClient,
+	PrismaPromise,
+	Resolution,
+	Trade,
+	User,
+} from "./generated/prisma/client.js";
 import { Candle, UserWithPositionsAndOpenOrders } from "./types.js";
 import { OrderWithRequiredPrice, TradeLite } from "../../shared/types.mjs";
 import configData from "../../shared/config.mjs"
@@ -171,6 +182,34 @@ export function getUsersWithPositionsFromDB() {
 	});
 }
 
+export function getPortfolioRecordFromDB(userId: User["id"]) {
+	return prisma.portfolio.findUnique({
+		where: {
+			userId,
+		},
+	});
+}
+
+export function getUserPortfolioFromDB(userId: User["id"]) {
+	return prisma.user.findUnique({
+		where: {
+			id: userId,
+		},
+		omit: {
+			password: true,
+		},
+		include: {
+			portfolio: true,
+			positions: true,
+			orders: {
+				where: {
+					status: Order_Status.OPEN,
+				},
+			},
+		},
+	});
+}
+
 export function getUserFromUsernameFromDB(username: string) {
 	return prisma.user.findUnique({
 		where: {
@@ -309,5 +348,38 @@ export function getTradeHistoryFromDB(assetId: Asset["id"], limit: number): Pris
 			createdAt: "desc",
 		},
 		take: limit,
+	});
+}
+
+export function getUserTradeHistoryFromDB(
+	userId: User["id"],
+	options?: { assetId?: Asset["id"]; limit?: number; offset?: number }
+) {
+	return prisma.trade.findMany({
+		where: {
+			OR: [{ buyerId: userId }, { sellerId: userId }],
+			...(options?.assetId ? { assetId: options.assetId } : {}),
+		},
+		include: {
+			asset: {
+				select: {
+					symbol: true,
+				},
+			},
+			financial_records: {
+				where: {
+					userId,
+					type: Financial_Record_Type.TRADING_FEE,
+				},
+				select: {
+					amount: true,
+				},
+			},
+		},
+		orderBy: {
+			createdAt: "desc",
+		},
+		take: options?.limit ?? configData.trade_book_size,
+		skip: options?.offset ?? 0,
 	});
 }

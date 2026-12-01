@@ -1,0 +1,60 @@
+import { z } from "zod";
+import { getAssetFromSymbol, isValidSymbol } from "../store/assetStore.js";
+
+function resolveSymbol(symbol: string): string | null {
+	if (isValidSymbol(symbol)) return symbol;
+	const upper = symbol.toUpperCase();
+	return isValidSymbol(upper) ? upper : null;
+}
+
+const optionalAssetIdFromSymbol = z
+	.string()
+	.trim()
+	.min(1, "symbol cannot be empty.")
+	.transform((symbol, ctx) => {
+		const resolved = resolveSymbol(symbol);
+		if (!resolved) {
+			ctx.addIssue({
+				code: "custom",
+				message: "symbol is not valid.",
+			});
+			return z.NEVER;
+		}
+		return getAssetFromSymbol(resolved).id;
+	})
+	.optional();
+
+/**
+ * Validates optional query parameters for GET /api/portfolio/positions.
+ */
+export const portfolioPositionsQueryValidation = z
+	.object({
+		symbol: optionalAssetIdFromSymbol,
+	})
+	.transform((data) => ({
+		assetId: data.symbol,
+	}));
+
+/**
+ * Validates optional query parameters for GET /api/portfolio/history.
+ */
+export const portfolioHistoryQueryValidation = z
+	.object({
+		symbol: optionalAssetIdFromSymbol,
+		limit: z.coerce
+			.number()
+			.int("limit must be an integer.")
+			.min(1, "limit must be at least 1.")
+			.max(200, "limit cannot exceed 200.")
+			.optional(),
+		offset: z.coerce
+			.number()
+			.int("offset must be an integer.")
+			.min(0, "offset must be non-negative.")
+			.optional(),
+	})
+	.transform((data) => ({
+		assetId: data.symbol,
+		limit: data.limit,
+		offset: data.offset,
+	}));
