@@ -15,6 +15,7 @@ process.env.AUTHSECRET = TEST_SECRET;
 const mockUsers = new Map<string, UserWithPositionsAndOpenOrders>();
 const mockDbUsers = new Map<string, any>();
 const mockDbPortfolios = new Map<string, any>();
+const mockDbFinancialRecords = new Map<string, Array<any>>();
 const mockMarkPrices = new Map<string, number>();
 const mockAssets = [
 	{ id: "asset-btc", symbol: "BTC", name: "bitcoin" },
@@ -63,6 +64,10 @@ mock.module("../database.js", {
 		getPortfolioRecordFromDB: async (userId: string) => {
 			if (mockDbError) throw mockDbError;
 			return mockDbPortfolios.get(userId) ?? null;
+		},
+		getFinancialRecordsByUserFromDB: async (userId: string) => {
+			if (mockDbError) throw mockDbError;
+			return mockDbFinancialRecords.get(userId) ?? [];
 		},
 		getUserPortfolioFromDB: async (userId: string) => {
 			if (mockDbError) throw mockDbError;
@@ -165,6 +170,7 @@ describe("Portfolio Backend APIs (Issue #2 aligned with Issue #1 PR #8)", () => 
 		mockUsers.clear();
 		mockDbUsers.clear();
 		mockDbPortfolios.clear();
+		mockDbFinancialRecords.clear();
 		mockMarkPrices.clear();
 		mockTrades = [];
 		mockDbError = null;
@@ -515,12 +521,16 @@ describe("Portfolio Backend APIs (Issue #2 aligned with Issue #1 PR #8)", () => 
 			assert.equal(body[0].entryPrice, 60000);
 			assert.equal(body[0].markPrice, 61000);
 			assert.equal(body[0].unrealizedPnl, 1000);
+			assert.equal(body[0].initialMargin, 6000); // (60000 * 1) / 10
+			assert.ok(Math.abs(body[0].pnlPercentage - (1000 / 6000) * 100) < 1e-6);
 			assert.equal(body[0].realizedPnl, 250);
 
 			assert.equal(body[1].symbol, "ETH");
 			assert.equal(body[1].side, "SHORT");
 			assert.equal(body[1].markPrice, null);
 			assert.equal(body[1].unrealizedPnl, null);
+			assert.equal(body[1].pnlPercentage, null);
+			assert.equal(body[1].initialMargin, 1200); // (3000 * 2) / 5
 			assert.equal(body[1].realizedPnl, -15);
 		});
 

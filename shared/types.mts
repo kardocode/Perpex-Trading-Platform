@@ -121,7 +121,9 @@ export type PortfolioPosition = {
 	entryPrice: number;
 	markPrice: number | null;
 	unrealizedPnl: number | null;
+	pnlPercentage: number | null;
 	realizedPnl: number;
+	initialMargin: number;
 	leverage: number;
 	createdAt: Date;
 	updatedAt: Date;

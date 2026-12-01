@@ -77,6 +77,7 @@ export function updatePositionInDB(position: Position) {
 			side: position.side,
 			average_price: position.average_price,
 			quantity: position.quantity,
+			realized_pnl: position.realized_pnl,
 			updatedAt: position.updatedAt,
 		},
 	});
@@ -190,6 +191,21 @@ export function getPortfolioRecordFromDB(userId: User["id"]) {
 	});
 }
 
+export function getFinancialRecordsByUserFromDB(userId: User["id"]) {
+	return prisma.financial_Record.findMany({
+		where: {
+			userId,
+		},
+		select: {
+			type: true,
+			amount: true,
+		},
+		orderBy: {
+			createdAt: "desc",
+		},
+	});
+}
+
 export function getUserPortfolioFromDB(userId: User["id"]) {
 	return prisma.user.findUnique({
 		where: {
@@ -204,6 +220,12 @@ export function getUserPortfolioFromDB(userId: User["id"]) {
 			orders: {
 				where: {
 					status: Order_Status.OPEN,
+				},
+			},
+			financial_records: {
+				select: {
+					type: true,
+					amount: true,
 				},
 			},
 		},
