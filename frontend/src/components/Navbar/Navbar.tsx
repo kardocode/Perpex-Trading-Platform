@@ -51,11 +51,36 @@ function Navbar({ img }: { img: string }) {
 		}
 	}
 
+	const navLinkClass = (path: string) =>
+		`px-2.5 py-1 rounded-md text-sm font-medium transition cursor-pointer ${
+			location.pathname === path
+				? "bg-background-blue text-text-blue"
+				: "text-gray-400 hover:text-white hover:bg-background-3"
+		}`;
+
 	return (
-		<div className="flex justify-between h-12 items-end px-5">
-			<div className="flex items-center">
-				<img src={img} className="w-7" />
-				<p className="text-white ml-2 text-xl">CoinBook</p>
+		<div className="flex justify-between h-12 items-end px-3 sm:px-5 gap-2">
+			<div className="flex items-center gap-4 sm:gap-6">
+				<button
+					type="button"
+					onClick={() => navigate("/")}
+					className="flex items-center cursor-pointer"
+				>
+					<img src={img} className="w-7" alt="CoinBook" />
+					<p className="text-white ml-2 text-lg sm:text-xl">CoinBook</p>
+				</button>
+				<nav aria-label="Primary" className="flex items-center gap-1 sm:gap-2">
+					<button type="button" onClick={() => navigate("/")} className={navLinkClass("/")}>
+						Trade
+					</button>
+					<button
+						type="button"
+						onClick={() => navigate("/portfolio")}
+						className={navLinkClass("/portfolio")}
+					>
+						Portfolio
+					</button>
+				</nav>
 			</div>
 			{renderSessionUI(authStatus)}
 		</div>

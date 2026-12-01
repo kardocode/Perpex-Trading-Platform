@@ -6,6 +6,7 @@ import Home from "./components/Home/Home";
 import Navbar from "./components/Navbar/Navbar";
 import NotFound from "./components/ErrorPages/NotFound";
 import ServerError from "./components/ErrorPages/ServerError";
+import Portfolio from "./components/Portfolio/Portfolio";
 
 function App() {
 	return (
@@ -31,6 +32,7 @@ function App() {
 				}
 			>
 				<Route path="/" element={<Home />} />
+				<Route path="/portfolio" element={<Portfolio />} />
 				<Route path="/auth" element={<Auth />} />
 			</Route>
 
