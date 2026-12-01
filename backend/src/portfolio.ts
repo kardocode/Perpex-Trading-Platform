@@ -1,5 +1,14 @@
-import { Asset, Financial_Record, Portfolio, Position, User } from "./generated/prisma/client.js";
 import {
+	Asset,
+	Financial_Record,
+	Financial_Record_Type,
+	Portfolio,
+	Position,
+	Side,
+	User,
+} from "./generated/prisma/client.js";
+import {
+	ClosedPositionItem,
 	OrderWithRequiredPrice,
 	PortfolioPosition,
 	PortfolioSummary,
@@ -7,6 +16,7 @@ import {
 } from "../../shared/types.mjs";
 import { AppError } from "../../shared/error.mjs";
 import {
+	getClosedPositionsFromDB,
 	getFinancialRecordsByUserFromDB,
 	getPortfolioRecordFromDB,
 	getUserPortfolioFromDB,
@@ -187,7 +197,7 @@ export async function getPortfolioPositions(
 
 /**
  * Returns the authenticated user's executed trade history from Trade,
- * resolving associated trading fees from Financial_Record when present.
+ * resolving associated trading fees and realized PnL from Financial_Record when present.
  */
 export async function getPortfolioTradeHistory(
 	userId: User["id"],
@@ -200,10 +210,20 @@ export async function getPortfolioTradeHistory(
 
 	for (const trade of trades) {
 		const symbol = trade.asset?.symbol ?? tryGetSymbol(trade.assetId);
-		const feeRecords = trade.financial_records ?? [];
+		const records = trade.financial_records ?? [];
+		const feeRecords = records.filter(
+			(record) => record.type === Financial_Record_Type.TRADING_FEE
+		);
+		const pnlRecords = records.filter(
+			(record) => record.type === Financial_Record_Type.REALIZED_PNL
+		);
 		const fees =
 			feeRecords.length > 0
 				? feeRecords.reduce((total, record) => total + Math.abs(record.amount), 0)
+				: null;
+		const realizedPnl =
+			pnlRecords.length > 0
+				? pnlRecords.reduce((total, record) => total + record.amount, 0)
 				: null;
 
 		const isSelfTrade = trade.buyerId === userId && trade.sellerId === userId;
@@ -217,6 +237,7 @@ export async function getPortfolioTradeHistory(
 				executionPrice: trade.price,
 				quantity: trade.quantity,
 				fees,
+				realizedPnl,
 				timestamp: trade.createdAt,
 			});
 		}
@@ -230,10 +251,38 @@ export async function getPortfolioTradeHistory(
 				executionPrice: trade.price,
 				quantity: trade.quantity,
 				fees,
+				realizedPnl,
 				timestamp: trade.createdAt,
 			});
 		}
 	}
 
 	return history;
+}
+
+/**
+ * Returns preserved closed position history for the authenticated user.
+ */
+export async function getPortfolioClosedPositions(
+	userId: User["id"],
+	options?: { assetId?: Asset["id"]; limit?: number; offset?: number }
+): Promise<ClosedPositionItem[]> {
+	await ensureUserExists(userId);
+
+	const closed = await getClosedPositionsFromDB(userId, options);
+	return closed.map((entry) => ({
+		id: entry.id,
+		assetId: entry.assetId,
+		portfolioId: entry.portfolioId,
+		symbol: entry.asset?.symbol ?? tryGetSymbol(entry.assetId),
+		side: entry.side === Side.BID ? "LONG" : "SHORT",
+		entryPrice: entry.entry_price,
+		exitPrice: entry.exit_price,
+		quantity: entry.quantity,
+		leverage: entry.leverage,
+		realizedPnl: entry.realized_pnl,
+		fees: entry.fees,
+		closeType: entry.close_type,
+		closedAt: entry.closedAt,
+	}));
 }

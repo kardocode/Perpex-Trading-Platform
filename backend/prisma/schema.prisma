@@ -55,6 +55,13 @@ enum Financial_Record_Type {
   LIQUIDATION
 }
 
+enum Position_Close_Type {
+  PARTIAL
+  FULL
+  FLIP
+  LIQUIDATION
+}
+
 // models
 
 model Asset {
@@ -64,6 +71,7 @@ model Asset {
   trades            Trade[]
   orders            Order[]
   positions         Position[]
+  closed_positions  ClosedPosition[]
   historical_data   Historical_Data[]
   financial_records Financial_Record[]
 }
@@ -81,6 +89,7 @@ model User {
   sold              Trade[]            @relation("sold")
   orders            Order[]
   positions         Position[]
+  closed_positions  ClosedPosition[]
   portfolio         Portfolio?
   financial_records Financial_Record[]
 }
@@ -166,7 +175,31 @@ model Portfolio {
 
   user              User               @relation(fields: [userId], references: [id], onDelete: Cascade)
   positions         Position[]
+  closed_positions  ClosedPosition[]
   financial_records Financial_Record[]
+}
+
+model ClosedPosition {
+  id           String              @id @default(uuid())
+  userId       String
+  portfolioId  String?
+  assetId      String
+  side         Side
+  entry_price  Float
+  exit_price   Float
+  quantity     Float
+  leverage     Int
+  realized_pnl Float
+  fees         Float               @default(0)
+  close_type   Position_Close_Type @default(FULL)
+  closedAt     DateTime            @default(now())
+
+  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  portfolio Portfolio? @relation(fields: [portfolioId], references: [id], onDelete: SetNull)
+  asset     Asset      @relation(fields: [assetId], references: [id])
+
+  @@index([userId, closedAt(sort: Desc)])
+  @@index([portfolioId, closedAt(sort: Desc)])
 }
 
 model Financial_Record {

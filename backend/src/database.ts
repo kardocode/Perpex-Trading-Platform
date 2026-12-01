@@ -1,5 +1,6 @@
 import {
 	Asset,
+	ClosedPosition,
 	Financial_Record_Type,
 	Order,
 	Order_Status,
@@ -55,8 +56,50 @@ export function liquidateUserInDB(userId: User["id"]) {
 }
 
 export function addPositionToDB(position: Position) {
+	const { portfolioId, userId, assetId, ...rest } = position;
 	return prisma.position.create({
-		data: position,
+		data: {
+			...rest,
+			user: { connect: { id: userId } },
+			asset: { connect: { id: assetId } },
+			portfolio: portfolioId ? { connect: { id: portfolioId } } : { connect: { userId } },
+		},
+	});
+}
+
+export function addClosedPositionToDB(closedPosition: Omit<ClosedPosition, "portfolioId"> & { portfolioId?: string | null }) {
+	const { portfolioId, userId, assetId, ...rest } = closedPosition;
+	return prisma.closedPosition.create({
+		data: {
+			...rest,
+			user: { connect: { id: userId } },
+			asset: { connect: { id: assetId } },
+			portfolio: portfolioId ? { connect: { id: portfolioId } } : { connect: { userId } },
+		},
+	});
+}
+
+export function getClosedPositionsFromDB(
+	userId: User["id"],
+	options?: { assetId?: Asset["id"]; limit?: number; offset?: number }
+) {
+	return prisma.closedPosition.findMany({
+		where: {
+			userId,
+			...(options?.assetId ? { assetId: options.assetId } : {}),
+		},
+		include: {
+			asset: {
+				select: {
+					symbol: true,
+				},
+			},
+		},
+		orderBy: {
+			closedAt: "desc",
+		},
+		take: options?.limit ?? configData.order_history_size,
+		skip: options?.offset ?? 0,
 	});
 }
 
@@ -246,6 +289,7 @@ export function createLocalUserToDB(username: User["username"], name: User["name
 			username,
 			name,
 			password: hashedPassword,
+			portfolio: { create: {} },
 		},
 	});
 }
@@ -256,6 +300,7 @@ export function createOauthUserToDB(id: User["id"], name: User["name"], img_url:
 			id,
 			name,
 			img_url,
+			portfolio: { create: {} },
 		},
 	});
 }
@@ -265,11 +310,12 @@ export function getAssetsFromDB() {
 }
 
 export async function pushToDatabase(databaseActions: Array<() => PrismaPromise<any>>) {
+	if (databaseActions.length === 0) return;
 	await prisma.$transaction(databaseActions.map((fn) => fn()));
 }
 
-export async function depositInDB(userId: User["id"], amount: number) {
-	await prisma.user.update({
+export function depositInDB(userId: User["id"], amount: number) {
+	return prisma.user.update({
 		where: {
 			id: userId,
 		},
@@ -284,12 +330,123 @@ export async function depositInDB(userId: User["id"], amount: number) {
 	});
 }
 
+export type PortfolioSyncDeltas = {
+	realizedPnlDelta?: number;
+	feesDelta?: number;
+	depositedDelta?: number;
+	withdrawnDelta?: number;
+	fundingDelta?: number;
+};
+
+export type PendingFinancialRecordInput = {
+	userId: User["id"];
+	type: Financial_Record_Type;
+	amount: number;
+	balanceAfter: number;
+	assetId?: Asset["id"] | null;
+	orderId?: Order["id"] | null;
+	tradeId?: Trade["id"] | null;
+	positionId?: Position["id"] | null;
+	description?: string | null;
+};
+
+export function ensurePortfolioInDB(
+	user: UserWithPositionsAndOpenOrders,
+	deltas?: PortfolioSyncDeltas
+) {
+	const initialDeposited = Math.max(
+		0,
+		user.total_deposit - (deltas?.depositedDelta ?? 0) + (deltas?.withdrawnDelta ?? 0)
+	);
+	return prisma.portfolio.upsert({
+		where: {
+			userId: user.id,
+		},
+		create: {
+			userId: user.id,
+			account_balance: user.usdc,
+			available_balance: user.usdc - user.initialMargin - user.orderMargin - user.funding_unpaid,
+			locked_margin: user.initialMargin + user.orderMargin,
+			maintenance_margin: user.maintenanceMargin,
+			total_deposited: initialDeposited,
+		},
+		update: {},
+	});
+}
+
+export function syncPortfolioSnapshotInDB(
+	user: UserWithPositionsAndOpenOrders,
+	snapshot: {
+		account_balance: number;
+		available_balance: number;
+		locked_margin: number;
+		maintenance_margin: number;
+		unrealized_pnl: number;
+	},
+	deltas?: PortfolioSyncDeltas
+) {
+	const realizedPnlDelta = deltas?.realizedPnlDelta ?? 0;
+	const feesDelta = deltas?.feesDelta ?? 0;
+	const depositedDelta = deltas?.depositedDelta ?? 0;
+	const withdrawnDelta = deltas?.withdrawnDelta ?? 0;
+	const fundingDelta = deltas?.fundingDelta ?? 0;
+
+	return prisma.portfolio.upsert({
+		where: {
+			userId: user.id,
+		},
+		create: {
+			userId: user.id,
+			account_balance: snapshot.account_balance,
+			available_balance: snapshot.available_balance,
+			locked_margin: snapshot.locked_margin,
+			maintenance_margin: snapshot.maintenance_margin,
+			unrealized_pnl: snapshot.unrealized_pnl,
+			realized_pnl: realizedPnlDelta,
+			total_fees_paid: feesDelta,
+			total_deposited: Math.max(user.total_deposit, depositedDelta),
+			total_withdrawn: withdrawnDelta,
+			total_funding_paid: fundingDelta,
+		},
+		update: {
+			account_balance: snapshot.account_balance,
+			available_balance: snapshot.available_balance,
+			locked_margin: snapshot.locked_margin,
+			maintenance_margin: snapshot.maintenance_margin,
+			unrealized_pnl: snapshot.unrealized_pnl,
+			...(realizedPnlDelta !== 0 ? { realized_pnl: { increment: realizedPnlDelta } } : {}),
+			...(feesDelta !== 0 ? { total_fees_paid: { increment: feesDelta } } : {}),
+			...(depositedDelta !== 0 ? { total_deposited: { increment: depositedDelta } } : {}),
+			...(withdrawnDelta !== 0 ? { total_withdrawn: { increment: withdrawnDelta } } : {}),
+			...(fundingDelta !== 0 ? { total_funding_paid: { increment: fundingDelta } } : {}),
+		},
+	});
+}
+
+export function addFinancialRecordToDB(record: PendingFinancialRecordInput) {
+	return prisma.financial_Record.create({
+		data: {
+			user: { connect: { id: record.userId } },
+			portfolio: { connect: { userId: record.userId } },
+			type: record.type,
+			amount: record.amount,
+			balance_after: record.balanceAfter,
+			description: record.description ?? null,
+			...(record.assetId ? { asset: { connect: { id: record.assetId } } } : {}),
+			...(record.orderId ? { order: { connect: { id: record.orderId } } } : {}),
+			...(record.tradeId ? { trade: { connect: { id: record.tradeId } } } : {}),
+			...(record.positionId ? { position: { connect: { id: record.positionId } } } : {}),
+		},
+	});
+}
+
 export function addUserToDB(id: User["id"], name: User["name"], img_url: User["img_url"]) {
 	return prisma.user.create({
 		data: {
 			id,
 			name,
 			img_url,
+			portfolio: { create: {} },
 		},
 	});
 }
@@ -391,9 +548,12 @@ export function getUserTradeHistoryFromDB(
 			financial_records: {
 				where: {
 					userId,
-					type: Financial_Record_Type.TRADING_FEE,
+					type: {
+						in: [Financial_Record_Type.TRADING_FEE, Financial_Record_Type.REALIZED_PNL],
+					},
 				},
 				select: {
+					type: true,
 					amount: true,
 				},
 			},

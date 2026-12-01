@@ -137,7 +137,40 @@ export type PortfolioTradeHistoryItem = {
 	executionPrice: number;
 	quantity: number;
 	fees: number | null;
+	realizedPnl: number | null;
 	timestamp: Date;
+};
+
+export type ClosedPositionItem = {
+	id: string;
+	assetId: Asset["id"];
+	portfolioId: string | null;
+	symbol: Asset["symbol"];
+	side: "LONG" | "SHORT";
+	entryPrice: number;
+	exitPrice: number;
+	quantity: number;
+	leverage: number;
+	realizedPnl: number;
+	fees: number;
+	closeType: "PARTIAL" | "FULL" | "FLIP" | "LIQUIDATION";
+	closedAt: Date;
+};
+
+export type ClosePositionRequest = {
+	assetId?: Asset["id"];
+	positionId?: Position["id"];
+	quantity?: number;
+	idempotencyKey?: string;
+};
+
+export type ClosePositionResponse = {
+	message: string;
+	closedQuantity: number;
+	remainingQuantity: number;
+	realizedPnl: number;
+	fees: number;
+	portfolio: PortfolioSummary;
 };
 
 export type UserIdentity = {

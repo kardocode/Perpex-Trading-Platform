@@ -1,15 +1,32 @@
-import { Asset, Order, Order_Status, Position, Side, Trade, User } from "./generated/prisma/client.js";
+import {
+	Asset,
+	Financial_Record_Type,
+	Order,
+	Order_Status,
+	Position,
+	Position_Close_Type,
+	Side,
+	Trade,
+	User,
+} from "./generated/prisma/client.js";
 import { calculateMarginAndCheckLiquidity } from "./marginRequirement.js";
 import { AppError } from "../../shared/error.mjs";
 import config from "../../shared/config.mjs";
-import { calculateFee, calculateMaintenanceMargin, calculateMarginWithFee, calculateMarginWithoutFee, calculateUserPnl } from "./utils.js";
+import {
+	calculateFee,
+	calculateMaintenanceMargin,
+	calculateMarginWithFee,
+	calculateMarginWithoutFee,
+	calculateUserPnl,
+} from "./utils.js";
 import {
 	calculateAccountEquity,
 	calculateAvailableBalance,
 	calculatePositionRealizedPnl,
+	tryGetMarkPrice,
 } from "./services/portfolioCalculationService.js";
-import { UserWithPositionsAndOpenOrders } from "./types.js";
 import {
+	addClosedPositionToDB,
 	addOrderToDB,
 	addPositionToDB,
 	addTradeToDB,
@@ -21,7 +38,12 @@ import {
 } from "./database.js";
 import { v4 as uuid } from "uuid";
 import { resolutionInfo } from "../../shared/data.mjs";
-import { databaseActions } from "./exchangeController.js";
+import {
+	databaseActions,
+	deferPositionDelete,
+	markUserPortfolioTouched,
+	recordFinancialEvent,
+} from "./exchangeController.js";
 import {
 	addAccountMetricResponse,
 	addOrderDiffResponse,
@@ -45,27 +67,21 @@ import {
 } from "./store/userStore.js";
 import { addOrderToOrderbook, getOrderbook, removeOrderFromOrderbook } from "./store/orderbookStore.js";
 import { adjustCandle, getLatestCandle } from "./store/candleStore.js";
-
-// createOrder(order, orderbook, orderPrice, remainingQuantity, average_filled_price)
+import { UserWithPositionsAndOpenOrders } from "./types.js";
 
 function createOrder(order: OrderWithRequiredPrice, average_filled_price: number, filled_quantity: number) {
 	const remaining_quantity = order.quantity - filled_quantity;
+	const user = getUser(order.userId);
 	if (order.price && remaining_quantity) {
-		// updated userMargin
 		const margin = calculateMarginWithFee(order.price, remaining_quantity, order.leverage, config.maker_fee);
-		const user = getUser(order.userId);
 
 		adjustOrderMargin(user, margin);
 		addAccountMetricResponse(user);
 
-		//order
 		order.filled_quantity = filled_quantity;
 		order.average_filled_price = average_filled_price;
 
-		// updated user orders
 		addOrderToUser(user, order);
-
-		// added order to orderbook
 		addOrderToOrderbook(order);
 		addOrderbookDiffResponse(order.assetId, order.side, order.price, remaining_quantity);
 	} else {
@@ -73,41 +89,38 @@ function createOrder(order: OrderWithRequiredPrice, average_filled_price: number
 		order.average_filled_price = average_filled_price;
 		order.status = Order_Status.FILLED;
 	}
+	markUserPortfolioTouched(user.id);
 	databaseActions.push(() => addOrderToDB(order));
 	addOrderDiffResponse(order);
 }
 
-// please remember this order object has come from the user and not from the main order object.
 function decreaseOrder(userId: User["id"], orderId: Order["id"], fill: number) {
+	if (fill <= 0) return;
 	const user = getUser(userId);
 	const order = getOrderOfUser(user, orderId);
-	const margin = calculateMarginWithFee(order.price, fill, order.leverage, config.maker_fee); // pure function
+	if (order.status !== Order_Status.OPEN) return;
 
-	// reducing order margin
+	const margin = calculateMarginWithFee(order.price, fill, order.leverage, config.maker_fee);
+
 	adjustOrderMargin(user, -margin);
-
-	// removing order from orderbook and user.
 	removeOrderFromOrderbook(order);
 	removeOrderFromUser(user, orderId);
 
 	const total_filled_quantity = order.filled_quantity + fill;
-	const average_filled_price = (order.filled_quantity * order.average_filled_price + fill * order.price) / total_filled_quantity;
+	const average_filled_price =
+		(order.filled_quantity * order.average_filled_price + fill * order.price) / total_filled_quantity;
 
 	order.filled_quantity = total_filled_quantity;
 	order.average_filled_price = average_filled_price;
 
-	if (total_filled_quantity !== order.quantity) {
-		// adding back order in orderbook and user.
+	if (total_filled_quantity < order.quantity) {
 		addOrderToOrderbook(order);
 		addOrderToUser(user, order);
 	} else {
-		// other wise order is filled.
 		order.status = Order_Status.FILLED;
 	}
 
-	// giving responses and update in db.
-
-	// (-) because we are reducing quantity.
+	markUserPortfolioTouched(userId);
 	addOrderbookDiffResponse(order.assetId, order.side, order.price, -fill);
 	addAccountMetricResponse(getUser(userId));
 	addOrderDiffResponse(order);
@@ -116,65 +129,89 @@ function decreaseOrder(userId: User["id"], orderId: Order["id"], fill: number) {
 
 export function cancelOrder(userId: User["id"], orderId: Order["id"]) {
 	const user = getUser(userId);
-	const order = getOrderOfUser(user, orderId);
-	if (order.status === "FILLED") return;
+	const order = user.orders.get(orderId);
+	if (!order || order.status !== Order_Status.OPEN) return;
+
 	const remaining_quantity = order.quantity - order.filled_quantity;
 	const margin = calculateMarginWithFee(order.price, remaining_quantity, order.leverage, config.maker_fee);
-	// reducing order margin
 	adjustOrderMargin(user, -margin);
 
-	// removing order from orderbook and user.
 	removeOrderFromOrderbook(order);
 	removeOrderFromUser(user, orderId);
 
-	// other wise order is filled.
 	order.status = Order_Status.CANCELLED;
 
-	// giving responses and update in db.
-
-	// (-) because we are reducing quantity.
+	markUserPortfolioTouched(userId);
 	addOrderbookDiffResponse(order.assetId, order.side, order.price, -remaining_quantity);
 	addAccountMetricResponse(getUser(userId));
 	addOrderDiffResponse(order);
 	databaseActions.push(() => updateOrderInDB(order));
 }
 
-function makeTrade(price: number, quantity: number, assetId: string, buyerId: User["id"], sellerId: User["id"]) {
+function makeTrade(
+	price: number,
+	quantity: number,
+	assetId: string,
+	buyerId: User["id"],
+	sellerId: User["id"]
+): Trade {
 	const trade: Trade = {
 		id: uuid(),
-		buyerId: buyerId,
-		sellerId: sellerId,
+		buyerId,
+		sellerId,
 		price,
 		quantity,
 		assetId,
 		createdAt: new Date(Date.now()),
 	};
 
-	// process the candle and update historical data!
-	for (let resolution of resolutionInfo.keys()) {
+	for (const resolution of resolutionInfo.keys()) {
 		adjustCandle(assetId, resolution, trade);
 		const candle = getLatestCandle(assetId, resolution);
 		databaseActions.push(() => updateLatestCandleToDB(assetId, resolution, candle));
 	}
 
 	databaseActions.push(() => addTradeToDB(trade));
-
 	addTradeResponse(trade);
+	return trade;
 }
 
-function closeLiquidatedPosition(userId: User["id"], assetId: Asset["id"]) {
+function closeLiquidatedPosition(userId: User["id"], assetId: Asset["id"], fallbackExitPrice: number) {
 	const user = getUser(userId);
-	const position = getPositionOfUser(user, assetId)!; // ! because we know position exists.
+	const position = getPositionOfUser(user, assetId);
+	if (!position || position.quantity <= 0) return;
+
+	const exitPrice = tryGetMarkPrice(assetId) ?? fallbackExitPrice;
+	const { grossPnl } = calculatePositionRealizedPnl(
+		position.side,
+		position.quantity,
+		position.average_price,
+		exitPrice
+	);
+
+	const closedRecord = {
+		id: uuid(),
+		userId: user.id,
+		portfolioId: position.portfolioId,
+		assetId: position.assetId,
+		side: position.side,
+		entry_price: position.average_price,
+		exit_price: exitPrice,
+		quantity: position.quantity,
+		leverage: position.leverage,
+		realized_pnl: grossPnl,
+		fees: 0,
+		close_type: Position_Close_Type.LIQUIDATION,
+		closedAt: new Date(Date.now()),
+	};
+	databaseActions.push(() => addClosedPositionToDB(closedRecord));
 
 	position.quantity = 0;
 	position.average_price = 0;
 	position.updatedAt = new Date(Date.now());
 
-	// deleting the state.
 	removePositionFromUser(user, assetId);
-
-	// now since the position is 0 remove the position from position Array;
-	databaseActions.push(() => deletePositionFromDB(position));
+	deferPositionDelete(position.id, () => deletePositionFromDB(position));
 	addPositionResponse(position);
 }
 
@@ -182,10 +219,16 @@ function realizeClosedPortion(
 	user: UserWithPositionsAndOpenOrders,
 	position: Position,
 	closedQuantity: number,
-	exitPrice: number
+	exitPrice: number,
+	fee: number,
+	closeType: Position_Close_Type,
+	meta?: { orderId?: string; tradeId?: string }
 ): number {
 	adjustMaintainanceMargin(user, -calculateMaintenanceMargin(position.average_price, closedQuantity));
-	adjustInitialMargin(user, -calculateMarginWithoutFee(position.average_price, closedQuantity, position.leverage));
+	adjustInitialMargin(
+		user,
+		-calculateMarginWithoutFee(position.average_price, closedQuantity, position.leverage)
+	);
 
 	const { grossPnl } = calculatePositionRealizedPnl(
 		position.side,
@@ -193,29 +236,73 @@ function realizeClosedPortion(
 		position.average_price,
 		exitPrice
 	);
+
 	// adjustUsdc subtracts its argument from user.usdc, so pass -grossPnl to credit profit / debit loss.
 	adjustUsdc(user, -grossPnl);
 	databaseActions.push(() => appendUserBalanceInDB(user.id, grossPnl));
+	markUserPortfolioTouched(user.id, { realizedPnlDelta: grossPnl });
+
+	recordFinancialEvent({
+		userId: user.id,
+		type: Financial_Record_Type.REALIZED_PNL,
+		amount: grossPnl,
+		balanceAfter: user.usdc,
+		assetId: position.assetId,
+		orderId: meta?.orderId ?? null,
+		tradeId: meta?.tradeId ?? null,
+		positionId: position.id,
+		description: `Realized PnL on ${closeType.toLowerCase()} position close`,
+	});
+
+	const closedRecord = {
+		id: uuid(),
+		userId: user.id,
+		portfolioId: position.portfolioId,
+		assetId: position.assetId,
+		side: position.side,
+		entry_price: position.average_price,
+		exit_price: exitPrice,
+		quantity: closedQuantity,
+		leverage: position.leverage,
+		realized_pnl: grossPnl,
+		fees: fee,
+		close_type: closeType,
+		closedAt: new Date(Date.now()),
+	};
+	databaseActions.push(() => addClosedPositionToDB(closedRecord));
+
 	return grossPnl;
 }
 
-function makePosition(userId: User["id"], assetId: Asset["id"], side: Side, quantity: number, price: number, leverage: number, is_maker: boolean) {
+function makePosition(
+	userId: User["id"],
+	assetId: Asset["id"],
+	side: Side,
+	quantity: number,
+	price: number,
+	leverage: number,
+	is_maker: boolean,
+	meta?: { orderId?: string; tradeId?: string }
+) {
+	if (quantity <= 0) return;
+
 	const user = getUser(userId);
 	const position = getPositionOfUser(user, assetId);
-	// taking fee
 	const fee = calculateFee(price, quantity, leverage, is_maker ? config.maker_fee : config.taker_fee);
 	adjustUsdc(user, fee);
 	addAccountMetricResponse(user);
 	databaseActions.push(() => appendUserBalanceInDB(user.id, -fee));
+	markUserPortfolioTouched(user.id, { feesDelta: fee });
 
-	// case where position did not exist already.
+	const feeTargetPositionId = position ? position.id : uuid();
+
 	if (!position) {
 		adjustMaintainanceMargin(user, calculateMaintenanceMargin(price, quantity));
 		adjustInitialMargin(user, calculateMarginWithoutFee(quantity, price, leverage));
 		addAccountMetricResponse(user);
 
 		const newPosition: Position = {
-			id: uuid(),
+			id: feeTargetPositionId,
 			side,
 			assetId,
 			userId: user.id,
@@ -230,14 +317,37 @@ function makePosition(userId: User["id"], assetId: Asset["id"], side: Side, quan
 		addPositionToUser(user, newPosition);
 		databaseActions.push(() => addPositionToDB(newPosition));
 		addPositionResponse(newPosition);
+
+		if (fee > 0) {
+			recordFinancialEvent({
+				userId: user.id,
+				type: Financial_Record_Type.TRADING_FEE,
+				amount: -fee,
+				balanceAfter: user.usdc,
+				assetId,
+				orderId: meta?.orderId ?? null,
+				tradeId: meta?.tradeId ?? null,
+				positionId: newPosition.id,
+				description: is_maker ? "Maker trading fee" : "Taker trading fee",
+			});
+		}
 		return;
 	}
 
-	// cases where position exisisted --->
+	if (fee > 0) {
+		recordFinancialEvent({
+			userId: user.id,
+			type: Financial_Record_Type.TRADING_FEE,
+			amount: -fee,
+			balanceAfter: user.usdc,
+			assetId,
+			orderId: meta?.orderId ?? null,
+			tradeId: meta?.tradeId ?? null,
+			positionId: position.id,
+			description: is_maker ? "Maker trading fee" : "Taker trading fee",
+		});
+	}
 
-	// first things first making all pnl = 0 <-----> because i will forget it and it will be the biggest reason for a bug.
-
-	// case where we are just adding to the position.
 	if (position.side === side) {
 		adjustMaintainanceMargin(user, calculateMaintenanceMargin(price, quantity));
 		adjustInitialMargin(user, calculateMarginWithoutFee(quantity, price, leverage));
@@ -255,11 +365,17 @@ function makePosition(userId: User["id"], assetId: Asset["id"], side: Side, quan
 		return;
 	}
 
-	// remaining cases are only those where position is being made to the opposite direction.
 	if (position.quantity > quantity) {
-		const realizedPnl = realizeClosedPortion(user, position, quantity, price);
+		const realizedPnl = realizeClosedPortion(
+			user,
+			position,
+			quantity,
+			price,
+			fee,
+			Position_Close_Type.PARTIAL,
+			meta
+		);
 
-		// price will be same
 		position.quantity -= quantity;
 		position.realized_pnl += realizedPnl;
 		position.updatedAt = new Date(Date.now());
@@ -268,26 +384,38 @@ function makePosition(userId: User["id"], assetId: Asset["id"], side: Side, quan
 		addPositionResponse(position);
 		addAccountMetricResponse(user);
 	} else if (position.quantity === quantity) {
-		const realizedPnl = realizeClosedPortion(user, position, quantity, price);
+		const realizedPnl = realizeClosedPortion(
+			user,
+			position,
+			quantity,
+			price,
+			fee,
+			Position_Close_Type.FULL,
+			meta
+		);
 
 		position.quantity = 0;
 		position.average_price = 0;
 		position.realized_pnl += realizedPnl;
 		position.updatedAt = new Date(Date.now());
 
-		// now since the position is 0 remove the position from position Array;
-		databaseActions.push(() => deletePositionFromDB(position));
+		deferPositionDelete(position.id, () => deletePositionFromDB(position));
 		addPositionResponse(position);
 		addAccountMetricResponse(user);
-
-		// deleting the state.
 		removePositionFromUser(user, assetId);
 	} else {
 		const oppositeQuantity = quantity - position.quantity;
 
-		realizeClosedPortion(user, position, position.quantity, price);
+		realizeClosedPortion(
+			user,
+			position,
+			position.quantity,
+			price,
+			fee,
+			Position_Close_Type.FLIP,
+			meta
+		);
 
-		// then adding the margin created by opposite position.
 		adjustMaintainanceMargin(user, calculateMaintenanceMargin(price, oppositeQuantity));
 		adjustInitialMargin(user, calculateMarginWithoutFee(oppositeQuantity, price, leverage));
 
@@ -296,7 +424,7 @@ function makePosition(userId: User["id"], assetId: Asset["id"], side: Side, quan
 		position.leverage = leverage;
 		position.realized_pnl = 0;
 		position.updatedAt = new Date(Date.now());
-		position.side = side; // in this case the side also changed.
+		position.side = side;
 
 		databaseActions.push(() => updatePositionInDB(position));
 		addPositionResponse(position);
@@ -306,10 +434,16 @@ function makePosition(userId: User["id"], assetId: Asset["id"], side: Side, quan
 
 export function matchingEngine(order: Order, isLiquidation: Boolean = false) {
 	const user = getUser(order.userId);
-	// this is checking if enough liquidity is present to process the order..else throw an error.
 	const marginRequired = calculateMarginAndCheckLiquidity(order);
 
-	if (!isLiquidation) {
+	const existingPosition = getPositionOfUser(user, order.assetId);
+	const isReducingOnly = Boolean(
+		existingPosition &&
+			existingPosition.side !== order.side &&
+			order.quantity <= existingPosition.quantity
+	);
+
+	if (!isLiquidation && !isReducingOnly) {
 		const accountEquity = calculateAccountEquity(user.usdc, calculateUserPnl(user), user.funding_unpaid);
 		const availableMargin = calculateAvailableBalance(accountEquity, user.initialMargin + user.orderMargin);
 		if (availableMargin < marginRequired) {
@@ -317,157 +451,76 @@ export function matchingEngine(order: Order, isLiquidation: Boolean = false) {
 		}
 	}
 
-	let orderbook = getOrderbook(order.assetId);
+	const orderbook = getOrderbook(order.assetId);
+	const isAsk = order.side === Side.ASK;
+	const orderPrice = order.price || (isAsk ? 0 : Number.MAX_SAFE_INTEGER);
+	const restingOrders = isAsk
+		? orderbook.bidOrderbook.orders.keys
+		: orderbook.askOrderbook.orders.keys;
 
-	// orderbook.askOrderbook.orders.
+	let remainingQuantity = order.quantity;
+	let currentPositionSize = 0;
+	let filledQuantity = 0;
+	const takerTradeIds: string[] = [];
 
-	if (order.side === Side.ASK) {
-		let remainingQuantity = order.quantity;
-		let currentPositionSize = 0;
-		let filledQuantity = 0;
-		// if its a market order, price is 0.
-		const orderPrice = order.price || 0;
+	for (const restingOrder of restingOrders) {
+		const restingRemaining = restingOrder.quantity - restingOrder.filled_quantity;
+		if (restingRemaining <= 0) continue;
 
-		for (let bidOrder of orderbook.bidOrderbook.orders.keys) {
-			let bidOrderRemainingQuantity = bidOrder.quantity - bidOrder.filled_quantity;
-			// checking condition -> asking price is greater than maximum bidding price. (maker)
-			if (orderPrice > bidOrder.price) {
-				break;
-			}
-
-			// checking condition -> remaining quantity is less than current bidOrder quantity (taker)
-			if (remainingQuantity <= bidOrderRemainingQuantity) {
-				// fillOrder(bidOrder, quantityToFill);
-				filledQuantity += remainingQuantity;
-				currentPositionSize += remainingQuantity * bidOrder.price;
-
-				let average_filled_price = 0;
-				if (filledQuantity > 0) {
-					average_filled_price = currentPositionSize / filledQuantity;
-				}
-
-				// making position for the user whose order has been filled.
-				// decreasing order that was already in place.
-				decreaseOrder(bidOrder.userId, bidOrder.id, remainingQuantity);
-
-				// making position for the one whose order was matched.
-				makePosition(bidOrder.userId, bidOrder.assetId, bidOrder.side, remainingQuantity, bidOrder.price, bidOrder.leverage, true);
-
-				// making position for current user who placed the order.
-				if (isLiquidation) {
-					closeLiquidatedPosition(user.id, order.assetId);
-				} else {
-					makePosition(user.id, order.assetId, order.side, filledQuantity, average_filled_price, order.leverage, false);
-				}
-				makeTrade(bidOrder.price, remainingQuantity, order.assetId, bidOrder.userId, order.userId);
-
-				createOrder({ ...order, price: orderPrice }, average_filled_price, filledQuantity);
-				remainingQuantity = 0;
-				break;
-			}
-
-			// otherwise, consume this order and move ahead.
-			decreaseOrder(bidOrder.userId, bidOrder.id, bidOrderRemainingQuantity);
-
-			// making position for whose order was matched.
-			makePosition(bidOrder.userId, bidOrder.assetId, bidOrder.side, bidOrderRemainingQuantity, bidOrder.price, bidOrder.leverage, true);
-			makeTrade(bidOrder.price, bidOrderRemainingQuantity, order.assetId, bidOrder.userId, order.userId);
-
-			filledQuantity += bidOrderRemainingQuantity;
-			currentPositionSize += bidOrderRemainingQuantity * bidOrder.price;
-			remainingQuantity -= bidOrderRemainingQuantity;
+		const canMatch = isAsk ? orderPrice <= restingOrder.price : orderPrice >= restingOrder.price;
+		if (!canMatch) {
+			break;
 		}
 
-		if (remainingQuantity) {
-			let average_filled_price = 0;
-			if (filledQuantity > 0) {
-				average_filled_price = currentPositionSize / filledQuantity;
+		const fill = Math.min(remainingQuantity, restingRemaining);
+		filledQuantity += fill;
+		currentPositionSize += fill * restingOrder.price;
+		remainingQuantity -= fill;
 
-				// making position for the order filled.
-				if (isLiquidation) {
-					closeLiquidatedPosition(user.id, order.assetId);
-				} else {
-					makePosition(user.id, order.assetId, order.side, filledQuantity, average_filled_price, order.leverage, false);
-				}
-			}
+		decreaseOrder(restingOrder.userId, restingOrder.id, fill);
 
-			// create order and update orderbook (take care of margin, remember margin is here with fee)
+		const buyerId = isAsk ? restingOrder.userId : order.userId;
+		const sellerId = isAsk ? order.userId : restingOrder.userId;
+		const trade = makeTrade(restingOrder.price, fill, order.assetId, buyerId, sellerId);
+		takerTradeIds.push(trade.id);
 
-			createOrder({ ...order, price: orderPrice }, average_filled_price, filledQuantity);
-			remainingQuantity = 0;
-		}
-	} else {
-		let remainingQuantity = order.quantity;
-		let currentPositionSize = 0;
-		let filledQuantity = 0;
-		// if its a market order, price is 0.
-		const orderPrice = order.price || Number.MAX_SAFE_INTEGER;
+		makePosition(
+			restingOrder.userId,
+			restingOrder.assetId,
+			restingOrder.side,
+			fill,
+			restingOrder.price,
+			restingOrder.leverage,
+			true,
+			{ orderId: restingOrder.id, tradeId: trade.id }
+		);
 
-		for (let askOrder of orderbook.askOrderbook.orders.keys) {
-			const askOrderRemainingQuantity = askOrder.quantity - askOrder.filled_quantity;
-			// checking condition -> asking price is greater than maximum bidding price. (maker)
-			if (orderPrice < askOrder.price) {
-				break;
-			}
-
-			// checking condition -> remaining quantity is less than current bidOrder quantity (taker)
-			if (remainingQuantity <= askOrderRemainingQuantity) {
-				// fillOrder(bidOrder, quantityToFill);
-				filledQuantity += remainingQuantity;
-				currentPositionSize += remainingQuantity * askOrder.price;
-
-				let average_filled_price = 0;
-				if (filledQuantity > 0) {
-					average_filled_price = currentPositionSize / filledQuantity;
-				}
-
-				// making position for the user whose order has been filled.
-				// decreasing order that was already in place.
-				decreaseOrder(askOrder.userId, askOrder.id, remainingQuantity);
-
-				// making position for the one whose order was matched.
-				makePosition(askOrder.userId, askOrder.assetId, askOrder.side, remainingQuantity, askOrder.price, askOrder.leverage, true);
-
-				// making position for current user who placed the order.
-				if (isLiquidation) {
-					closeLiquidatedPosition(user.id, order.assetId);
-				} else {
-					makePosition(user.id, order.assetId, order.side, filledQuantity, average_filled_price, order.leverage, false);
-				}
-				makeTrade(askOrder.price, remainingQuantity, order.assetId, order.userId, askOrder.userId);
-
-				createOrder({ ...order, price: orderPrice }, average_filled_price, filledQuantity);
-				remainingQuantity = 0;
-				break;
-			}
-
-			// otherwise, consume this order and move ahead.
-			decreaseOrder(askOrder.userId, askOrder.id, askOrderRemainingQuantity);
-
-			// making position for whose order was matched.
-			makePosition(askOrder.userId, askOrder.assetId, askOrder.side, askOrderRemainingQuantity, askOrder.price, askOrder.leverage, true);
-			makeTrade(askOrder.price, askOrderRemainingQuantity, order.assetId, order.userId, askOrder.userId);
-
-			filledQuantity += askOrderRemainingQuantity;
-			currentPositionSize += askOrderRemainingQuantity * askOrder.price;
-			remainingQuantity -= askOrderRemainingQuantity;
-		}
-
-		if (remainingQuantity) {
-			let average_filled_price = 0;
-			if (filledQuantity > 0) {
-				average_filled_price = currentPositionSize / filledQuantity;
-				if (isLiquidation) {
-					closeLiquidatedPosition(user.id, order.assetId);
-				} else {
-					makePosition(user.id, order.assetId, order.side, filledQuantity, average_filled_price, order.leverage, false);
-				}
-			}
-
-			// create order and update orderbook (take care of margin, remember margin is here with fee)
-			createOrder({ ...order, price: orderPrice }, average_filled_price, filledQuantity);
-
-			remainingQuantity = 0;
+		if (remainingQuantity === 0) {
+			break;
 		}
 	}
+
+	const average_filled_price = filledQuantity > 0 ? currentPositionSize / filledQuantity : 0;
+
+	if (filledQuantity > 0) {
+		if (isLiquidation) {
+			closeLiquidatedPosition(user.id, order.assetId, average_filled_price);
+		} else {
+			makePosition(
+				user.id,
+				order.assetId,
+				order.side,
+				filledQuantity,
+				average_filled_price,
+				order.leverage,
+				false,
+				{
+					orderId: order.id,
+					tradeId: takerTradeIds.length === 1 ? takerTradeIds[0] : undefined,
+				}
+			);
+		}
+	}
+
+	createOrder({ ...order, price: orderPrice }, average_filled_price, filledQuantity);
 }
