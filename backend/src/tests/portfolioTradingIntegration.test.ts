@@ -331,7 +331,7 @@ const [
 	{ initializeAssets },
 	{ initializeOrderbooks },
 	{ getDetailedUsersState, getUser },
-	{ placeOrder },
+	{ cancelAllUserOrders, executeOrderCancellation, placeOrder },
 	{ default: portfolioRouter },
 	{ default: closePositionRouter },
 	{ default: depositRouter },
@@ -644,5 +644,31 @@ describe("Portfolio Trading & Position Management Integration (Issue #5)", () =>
 		closeTo(pfAfterWithdraw.total_deposited, 10_500);
 		closeTo(pfAfterWithdraw.total_withdrawn, 200);
 		assert.equal(dbFinancialRecords[dbFinancialRecords.length - 1].type, "WITHDRAWAL");
+	});
+
+	it("handles idempotent and batch order cancellations safely without crashing when orders are filled or missing", async () => {
+		await placeOrder(
+			{ type: Order_Type.LIMIT, side: Side.ASK, assetId: "asset-btc", price: 100, quantity: 2, leverage: 2 },
+			"maker-1"
+		);
+		await placeOrder(
+			{ type: Order_Type.LIMIT, side: Side.BID, assetId: "asset-eth", price: 200, quantity: 3, leverage: 2 },
+			"maker-1"
+		);
+		const maker = getUser("maker-1");
+		const initialOrderIds = Array.from(maker.orders.keys());
+		assert.equal(initialOrderIds.length, 2);
+		assert.ok(maker.orderMargin > 0);
+
+		// Cancelling an already-filled or non-existent order does not throw
+		await executeOrderCancellation("maker-1", "non-existent-order-id");
+
+		// Cancelling all open orders runs transactionally and releases order margin
+		await cancelAllUserOrders("maker-1");
+		assert.equal(maker.orders.size, 0);
+		closeTo(maker.orderMargin, 0);
+
+		// Re-cancelling a previously cancelled order ID remains a safe no-op
+		await executeOrderCancellation("maker-1", initialOrderIds[0]);
 	});
 });

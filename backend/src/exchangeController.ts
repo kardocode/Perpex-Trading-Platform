@@ -162,6 +162,15 @@ export async function executeOrderCancellation(userId: User["id"], orderId: Orde
 	});
 }
 
+export async function cancelAllUserOrders(userId: User["id"]) {
+	await runExchangeOperation(() => {
+		const user = getUser(userId);
+		for (const orderId of Array.from(user.orders.keys())) {
+			cancelOrder(userId, orderId);
+		}
+	});
+}
+
 function pruneIdempotencyCache(now: number): void {
 	for (const [key, entry] of closePositionIdempotencyCache) {
 		if (now - entry.timestamp > IDEMPOTENCY_TTL_MS) {
