@@ -1,25 +1,29 @@
-import { Historical_Data, Side } from "./generated/prisma/client.js";
+import { Historical_Data } from "./generated/prisma/client.js";
 import { resolutionInfo } from "../../shared/data.mjs";
-import config from "../../shared/config.mjs";
 import { UserWithPositionsAndOpenOrders } from "./types.js";
-import { getMarkPrice } from "./store/priceStore.js";
 import { AppError } from "../../shared/error.mjs";
 import * as z from "zod";
+import {
+	calculateOrderMarginWithFee,
+	calculatePositionInitialMargin,
+	calculatePositionMaintenanceMargin,
+	calculateTotalUnrealizedPnl,
+} from "./services/portfolioCalculationService.js";
 
 export function calculateMarginWithoutFee(price: number, quantity: number, leverage: number) {
-	return (price * quantity) / leverage;
+	return calculatePositionInitialMargin(price, quantity, leverage);
 }
 
 export function calculateFee(price: number, quantity: number, leverage: number, feeRate: number) {
-	return ((price * quantity) / leverage) * feeRate;
+	return calculatePositionInitialMargin(price, quantity, leverage) * feeRate;
 }
 
 export function calculateMarginWithFee(price: number, quantity: number, leverage: number, fee: number) {
-	return ((price * quantity) / leverage) * (1 + fee);
+	return calculateOrderMarginWithFee(price, quantity, leverage, fee);
 }
 
 export function calculateMaintenanceMargin(price: number, quantity: number) {
-	return price * quantity * config.maintainence_margin;
+	return calculatePositionMaintenanceMargin(price, quantity);
 }
 
 export function getSecondsFromDate(date: Date) {
@@ -61,15 +65,7 @@ export function getAllResolutionData(data: Array<Historical_Data>) {
 }
 
 export function calculateUserPnl(user: UserWithPositionsAndOpenOrders) {
-	let pnl = 0;
-	for (const [positionId, position] of user.positions) {
-		let profit = (getMarkPrice(position.assetId) - position.average_price) * position.quantity;
-		if (position.side === Side.ASK) {
-			profit = -profit;
-		}
-		pnl += profit;
-	}
-	return pnl;
+	return calculateTotalUnrealizedPnl(user.positions.values()).unrealizedPnl;
 }
 
 export function fixedGapSetInterval(cb: () => Promise<void> | void, ms: number) {

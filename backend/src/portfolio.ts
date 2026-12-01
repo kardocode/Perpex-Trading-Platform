@@ -1,4 +1,4 @@
-import { Asset, Portfolio, Position, Side, User } from "./generated/prisma/client.js";
+import { Asset, Financial_Record, Portfolio, Position, User } from "./generated/prisma/client.js";
 import {
 	OrderWithRequiredPrice,
 	PortfolioPosition,
@@ -6,36 +6,29 @@ import {
 	PortfolioTradeHistoryItem,
 } from "../../shared/types.mjs";
 import { AppError } from "../../shared/error.mjs";
-import configData from "../../shared/config.mjs";
 import {
+	getFinancialRecordsByUserFromDB,
 	getPortfolioRecordFromDB,
 	getUserPortfolioFromDB,
 	getUserTradeHistoryFromDB,
 	userExistsInDB,
 } from "./database.js";
+import {
+	calculateAccountMargins,
+	calculatePortfolioSummary,
+	calculatePositionPnlDetails,
+	tryGetMarkPrice,
+} from "./services/portfolioCalculationService.js";
 import { getSymbolFromAssetId } from "./store/assetStore.js";
-import { getMarkPrice } from "./store/priceStore.js";
 import { getUser, isUser } from "./store/userStore.js";
 import { UserWithPositionsAndOpenOrders } from "./types.js";
-import {
-	calculateMaintenanceMargin,
-	calculateMarginWithFee,
-	calculateMarginWithoutFee,
-} from "./utils.js";
 
 type PortfolioContext = {
 	user: Readonly<UserWithPositionsAndOpenOrders>;
 	dbPortfolio: Portfolio | null;
+	financialRecords: ReadonlyArray<Pick<Financial_Record, "type" | "amount">>;
 	fromLiveStore: boolean;
 };
-
-function tryGetMarkPrice(assetId: Asset["id"]): number | null {
-	try {
-		return getMarkPrice(assetId);
-	} catch {
-		return null;
-	}
-}
 
 function tryGetSymbol(assetId: Asset["id"]): Asset["symbol"] {
 	try {
@@ -54,30 +47,21 @@ function tryGetLiveUser(userId: User["id"]): Readonly<UserWithPositionsAndOpenOr
 }
 
 /**
- * Computes unrealized PnL for a single open position given a mark price.
- */
-export function computePositionUnrealizedPnl(
-	side: Side,
-	quantity: number,
-	entryPrice: number,
-	markPrice: number
-): number {
-	const priceDelta = markPrice - entryPrice;
-	return side === Side.BID ? quantity * priceDelta : quantity * -priceDelta;
-}
-
-/**
  * Resolves the user's live in-memory state (if cached) together with their
- * persisted Portfolio record from PR #8's schema, falling back to PostgreSQL
- * if the in-memory store does not hold the user.
+ * persisted Portfolio & Financial_Record records from PR #8's schema,
+ * falling back to PostgreSQL if the in-memory store does not hold the user.
  */
 async function resolvePortfolioContext(userId: User["id"]): Promise<PortfolioContext> {
 	const liveUser = tryGetLiveUser(userId);
 	if (liveUser) {
-		const dbPortfolio = await getPortfolioRecordFromDB(userId);
+		const [dbPortfolio, financialRecords] = await Promise.all([
+			getPortfolioRecordFromDB(userId),
+			getFinancialRecordsByUserFromDB(userId),
+		]);
 		return {
 			user: liveUser,
 			dbPortfolio,
+			financialRecords,
 			fromLiveStore: true,
 		};
 	}
@@ -88,38 +72,20 @@ async function resolvePortfolioContext(userId: User["id"]): Promise<PortfolioCon
 	}
 
 	const positions = new Map<Asset["id"], Position>();
-	let initialMargin = 0;
-	let maintenanceMargin = 0;
-
 	for (const position of dbUser.positions) {
 		if (position.quantity <= 0) continue;
-		initialMargin += calculateMarginWithoutFee(
-			position.average_price,
-			position.quantity,
-			position.leverage
-		);
-		maintenanceMargin += calculateMaintenanceMargin(position.average_price, position.quantity);
 		positions.set(position.assetId, position);
 	}
 
 	const orders = new Map<OrderWithRequiredPrice["id"], OrderWithRequiredPrice>();
-	let orderMargin = 0;
-
 	for (const order of dbUser.orders) {
 		if (order.price === null) continue;
-		const remainingQuantity = order.quantity - order.filled_quantity;
-		if (remainingQuantity <= 0) continue;
-		const orderWithPrice: OrderWithRequiredPrice = { ...order, price: order.price };
-		orderMargin += calculateMarginWithFee(
-			remainingQuantity,
-			orderWithPrice.price,
-			orderWithPrice.leverage,
-			configData.maker_fee
-		);
-		orders.set(order.id, orderWithPrice);
+		if (order.quantity - order.filled_quantity <= 0) continue;
+		orders.set(order.id, { ...order, price: order.price });
 	}
 
 	const dbPortfolio = dbUser.portfolio;
+	const margins = calculateAccountMargins(positions.values(), orders.values());
 	const balance = dbPortfolio?.account_balance ?? dbUser.usdc;
 
 	return {
@@ -132,13 +98,16 @@ async function resolvePortfolioContext(userId: User["id"]): Promise<PortfolioCon
 			usdc: balance,
 			funding_unpaid: dbUser.funding_unpaid,
 			maintenanceMargin:
-				maintenanceMargin > 0 ? maintenanceMargin : (dbPortfolio?.maintenance_margin ?? 0),
-			initialMargin,
-			orderMargin,
+				margins.maintenanceMargin > 0
+					? margins.maintenanceMargin
+					: (dbPortfolio?.maintenance_margin ?? 0),
+			initialMargin: margins.initialMargin,
+			orderMargin: margins.orderMargin,
 			positions,
 			orders,
 		},
 		dbPortfolio,
+		financialRecords: dbUser.financial_records ?? [],
 		fromLiveStore: false,
 	};
 }
@@ -153,73 +122,32 @@ async function ensureUserExists(userId: User["id"]): Promise<void> {
 }
 
 /**
- * Computes portfolio summary metrics combining live position/margin state
- * with persisted Portfolio fields from PR #8.
+ * Computes portfolio summary metrics using the central portfolio calculation service.
  */
 export async function getPortfolioSummary(userId: User["id"]): Promise<PortfolioSummary> {
-	const { user, dbPortfolio, fromLiveStore } = await resolvePortfolioContext(userId);
+	const { user, dbPortfolio, financialRecords, fromLiveStore } =
+		await resolvePortfolioContext(userId);
 
-	let unrealizedPnl = 0;
-	let hasAnyMarkPrice = false;
-	for (const position of user.positions.values()) {
-		if (position.quantity <= 0) continue;
-		const markPrice = tryGetMarkPrice(position.assetId);
-		if (markPrice !== null) {
-			hasAnyMarkPrice = true;
-			unrealizedPnl += computePositionUnrealizedPnl(
-				position.side,
-				position.quantity,
-				position.average_price,
-				markPrice
-			);
-		}
-	}
-
-	if (!hasAnyMarkPrice && dbPortfolio && (user.positions.size > 0 || dbPortfolio.unrealized_pnl !== 0)) {
-		unrealizedPnl = dbPortfolio.unrealized_pnl;
-	}
-
-	const balance = user.usdc;
-	const computedUsedMargin = user.initialMargin + user.orderMargin;
-	const usedMargin =
-		fromLiveStore || computedUsedMargin > 0
-			? computedUsedMargin
-			: (dbPortfolio?.locked_margin ?? 0);
-
-	const totalEquity = balance + unrealizedPnl - user.funding_unpaid;
-	const availableBalance = totalEquity - usedMargin;
-
-	let realizedPnl: number;
-	if (dbPortfolio && dbPortfolio.realized_pnl !== 0) {
-		realizedPnl = dbPortfolio.realized_pnl;
-	} else if (fromLiveStore) {
-		realizedPnl = user.usdc - user.total_deposit;
-	} else if (dbPortfolio) {
-		realizedPnl =
-			dbPortfolio.account_balance - (dbPortfolio.total_deposited - dbPortfolio.total_withdrawn);
-	} else {
-		realizedPnl = user.usdc - user.total_deposit;
-	}
-
-	return {
-		balance,
-		availableBalance,
-		usedMargin,
-		totalEquity,
-		realizedPnl,
-		unrealizedPnl,
+	return calculatePortfolioSummary({
+		balance: user.usdc,
+		totalDeposit: user.total_deposit,
 		unpaidFunding: user.funding_unpaid,
-		maintenanceMargin: user.maintenanceMargin,
-		totalDeposited: dbPortfolio?.total_deposited ?? user.total_deposit,
-		totalWithdrawn: dbPortfolio?.total_withdrawn ?? 0,
-		totalFeesPaid: dbPortfolio?.total_fees_paid ?? 0,
-		totalFundingPaid: dbPortfolio?.total_funding_paid ?? 0,
-	};
+		positions: user.positions.values(),
+		openOrders: user.orders.values(),
+		cachedMargins: {
+			initialMargin: user.initialMargin,
+			maintenanceMargin: user.maintenanceMargin,
+			orderMargin: user.orderMargin,
+		},
+		dbPortfolio,
+		financialRecords,
+		fromLiveStore,
+	});
 }
 
 /**
  * Returns the authenticated user's open positions enriched with symbol, mark price,
- * unrealized PnL, and position-level realized PnL.
+ * unrealized PnL, ROE percentage, initial margin, and position-level realized PnL.
  */
 export async function getPortfolioPositions(
 	userId: User["id"],
@@ -233,27 +161,21 @@ export async function getPortfolioPositions(
 		if (assetId && position.assetId !== assetId) continue;
 
 		const markPrice = tryGetMarkPrice(position.assetId);
-		const unrealizedPnl =
-			markPrice !== null
-				? computePositionUnrealizedPnl(
-						position.side,
-						position.quantity,
-						position.average_price,
-						markPrice
-					)
-				: null;
+		const metrics = calculatePositionPnlDetails(position, markPrice);
 
 		positions.push({
 			id: position.id,
 			assetId: position.assetId,
 			portfolioId: position.portfolioId,
 			symbol: tryGetSymbol(position.assetId),
-			side: position.side === Side.BID ? "LONG" : "SHORT",
+			side: position.side === "BID" ? "LONG" : "SHORT",
 			quantity: position.quantity,
 			entryPrice: position.average_price,
-			markPrice,
-			unrealizedPnl,
-			realizedPnl: position.realized_pnl,
+			markPrice: metrics.markPrice,
+			unrealizedPnl: metrics.unrealizedPnl,
+			pnlPercentage: metrics.pnlPercentage,
+			realizedPnl: metrics.realizedPnl,
+			initialMargin: metrics.initialMargin,
 			leverage: position.leverage,
 			createdAt: position.createdAt,
 			updatedAt: position.updatedAt,
