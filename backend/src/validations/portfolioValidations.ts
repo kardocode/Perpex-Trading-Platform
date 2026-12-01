@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { getAssetFromSymbol, isValidSymbol } from "../store/assetStore.js";
+import { getAssetFromSymbol, isValidAssetId, isValidSymbol } from "../store/assetStore.js";
 
 function resolveSymbol(symbol: string): string | null {
 	if (isValidSymbol(symbol)) return symbol;
@@ -36,7 +36,7 @@ export const portfolioPositionsQueryValidation = z
 	}));
 
 /**
- * Validates optional query parameters for GET /api/portfolio/history.
+ * Validates optional query parameters for GET /api/portfolio/history and closed-positions.
  */
 export const portfolioHistoryQueryValidation = z
 	.object({
@@ -58,3 +58,34 @@ export const portfolioHistoryQueryValidation = z
 		limit: data.limit,
 		offset: data.offset,
 	}));
+
+/**
+ * Validates POST /api/close-position request payloads.
+ */
+export const closePositionBodyValidation = z
+	.object({
+		assetId: z
+			.string()
+			.trim()
+			.min(1, "assetId cannot be empty.")
+			.refine((id) => isValidAssetId(id), {
+				message: "asset does not exist.",
+			})
+			.optional(),
+		positionId: z.string().trim().min(1, "positionId cannot be empty.").optional(),
+		quantity: z.coerce
+			.number()
+			.finite("Close quantity must be a finite number.")
+			.positive("Close quantity must be greater than zero.")
+			.optional(),
+		idempotencyKey: z.string().trim().min(1).max(128).optional(),
+	})
+	.superRefine((data, ctx) => {
+		if (!data.assetId && !data.positionId) {
+			ctx.addIssue({
+				code: "custom",
+				message: "Either assetId or positionId is required.",
+				path: ["assetId"],
+			});
+		}
+	});

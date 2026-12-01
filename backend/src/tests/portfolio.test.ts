@@ -90,9 +90,15 @@ mock.module("../database.js", {
 			return filtered.slice(offset, offset + limit).map((trade) => ({
 				...trade,
 				financial_records: (trade.all_financial_records ?? []).filter(
-					(rec: any) => rec.userId === userId && rec.type === "TRADING_FEE"
+					(rec: any) =>
+						rec.userId === userId &&
+						(rec.type === "TRADING_FEE" || rec.type === "REALIZED_PNL")
 				),
 			}));
+		},
+		getClosedPositionsFromDB: async (userId: string) => {
+			if (mockDbError) throw mockDbError;
+			return [];
 		},
 	},
 });
@@ -121,6 +127,7 @@ mock.module("../store/priceStore.js", {
 mock.module("../store/assetStore.js", {
 	namedExports: {
 		getAllAssets: () => mockAssets,
+		isValidAssetId: (assetId: string) => mockAssets.some((a) => a.id === assetId),
 		isValidSymbol: (symbol: string) => mockAssets.some((a) => a.symbol === symbol),
 		getAssetFromSymbol: (symbol: string) => {
 			const asset = mockAssets.find((a) => a.symbol === symbol);
@@ -650,6 +657,7 @@ describe("Portfolio Backend APIs (Issue #2 aligned with Issue #1 PR #8)", () => 
 				executionPrice: 60500,
 				quantity: 0.25,
 				fees: 0.605,
+				realizedPnl: null,
 				timestamp: "2026-11-20T12:00:00.000Z",
 			});
 			assert.deepEqual(body[1], {
@@ -660,6 +668,7 @@ describe("Portfolio Backend APIs (Issue #2 aligned with Issue #1 PR #8)", () => 
 				executionPrice: 3100,
 				quantity: 1.5,
 				fees: null,
+				realizedPnl: null,
 				timestamp: "2026-11-20T11:00:00.000Z",
 			});
 		});

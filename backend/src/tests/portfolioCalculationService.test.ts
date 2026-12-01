@@ -61,6 +61,23 @@ mock.module("../database.js", {
 			dbRecordedCalls.push({ op: "addPositionToDB", args: [pos] });
 			return Promise.resolve(pos);
 		},
+		addClosedPositionToDB: (closed: any) => {
+			dbRecordedCalls.push({ op: "addClosedPositionToDB", args: [closed] });
+			return Promise.resolve(closed);
+		},
+		getClosedPositionsFromDB: async () => [],
+		ensurePortfolioInDB: (user: any) => {
+			dbRecordedCalls.push({ op: "ensurePortfolioInDB", args: [user.id] });
+			return Promise.resolve(null);
+		},
+		syncPortfolioSnapshotInDB: (user: any, snapshot: any, deltas: any) => {
+			dbRecordedCalls.push({ op: "syncPortfolioSnapshotInDB", args: [user.id, snapshot, deltas] });
+			return Promise.resolve(null);
+		},
+		addFinancialRecordToDB: (rec: any) => {
+			dbRecordedCalls.push({ op: "addFinancialRecordToDB", args: [rec] });
+			return Promise.resolve(null);
+		},
 		updatePositionInDB: (pos: any) => {
 			dbRecordedCalls.push({ op: "updatePositionInDB", args: [pos] });
 			return Promise.resolve(pos);

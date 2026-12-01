@@ -1,13 +1,18 @@
 import configData from "../../../shared/config.mjs";
 import { getOrderbook } from "../store/orderbookStore.js";
-import { Asset } from "../generated/prisma/index.js";
+import { Asset, Financial_Record_Type } from "../generated/prisma/index.js";
 import { Orders } from "../types.js";
 import { getMarkPrice } from "../store/priceStore.js";
 import cron from 'node-cron';
 import { getAllAssets } from "../store/assetStore.js";
 import { addAccountMetricResponse, respondToFundingRateSubscribers } from "../webSocket/utils.js";
 import { getAllUsers } from "../store/userStore.js";
-import { databaseActions, runExchangeOperation } from "../exchangeController.js";
+import {
+	databaseActions,
+	markUserPortfolioTouched,
+	recordFinancialEvent,
+	runExchangeOperation,
+} from "../exchangeController.js";
 import { updateUserAfterFunding } from "../database.js";
 
 const IMN = configData.impact_margin_notional;
@@ -113,7 +118,18 @@ export function initializeFundingMechanism(){
                         const position = user.positions.get(asset.id);
                         if(position){
                             if(((fundingRate<0) && (position.side==="BID")) || ((fundingRate>=0) && (position.side==="ASK"))){ // will recieve usdc
-                                user.usdc+=position.average_price*position.quantity*Math.abs(fundingRate);
+                                const received = position.average_price*position.quantity*Math.abs(fundingRate);
+                                user.usdc+=received;
+                                markUserPortfolioTouched(user.id, { realizedPnlDelta: received });
+                                recordFinancialEvent({
+                                    userId: user.id,
+                                    type: Financial_Record_Type.FUNDING,
+                                    amount: received,
+                                    balanceAfter: user.usdc,
+                                    assetId: asset.id,
+                                    positionId: position.id,
+                                    description: "Funding payment received",
+                                });
                             } else { // will pay usdc
 
                                 const fundingAmount = position.average_price*position.quantity*Math.abs(fundingRate);
@@ -123,6 +139,19 @@ export function initializeFundingMechanism(){
                                     user.funding_unpaid = fundingAmount-user.usdc;
                                     user.usdc = 0;
                                 }
+                                markUserPortfolioTouched(user.id, {
+                                    realizedPnlDelta: -fundingAmount,
+                                    fundingDelta: fundingAmount,
+                                });
+                                recordFinancialEvent({
+                                    userId: user.id,
+                                    type: Financial_Record_Type.FUNDING,
+                                    amount: -fundingAmount,
+                                    balanceAfter: user.usdc,
+                                    assetId: asset.id,
+                                    positionId: position.id,
+                                    description: "Funding fee paid",
+                                });
                             }
                         }
                         databaseActions.push(()=>updateUserAfterFunding(user));
