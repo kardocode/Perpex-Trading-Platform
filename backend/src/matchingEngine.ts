@@ -192,9 +192,11 @@ function makePosition(userId: User["id"], assetId: Asset["id"], side: Side, quan
 			side,
 			assetId,
 			userId: user.id,
+			portfolioId: null,
 			average_price: price,
 			quantity,
 			leverage,
+			realized_pnl: 0,
 			createdAt: new Date(Date.now()),
 			updatedAt: new Date(Date.now()),
 		};
