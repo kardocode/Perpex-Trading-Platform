@@ -56,6 +56,20 @@ function Navbar({ img }: { img: string }) {
 			<div className="flex items-center">
 				<img src={img} className="w-7" />
 				<p className="text-white ml-2 text-xl">CoinBook</p>
+				<div className="flex items-center ml-6 gap-5">
+					<span
+						onClick={() => navigate("/")}
+						className={`cursor-pointer text-sm ${location.pathname === "/" ? "text-white font-semibold" : "text-gray-400 hover:text-white"}`}
+					>
+						Trade
+					</span>
+					<span
+						onClick={() => navigate("/portfolio")}
+						className={`cursor-pointer text-sm ${location.pathname === "/portfolio" ? "text-white font-semibold" : "text-gray-400 hover:text-white"}`}
+					>
+						Portfolio
+					</span>
+				</div>
 			</div>
 			{renderSessionUI(authStatus)}
 		</div>

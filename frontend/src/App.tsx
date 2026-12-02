@@ -3,6 +3,7 @@ import Auth from "./components/AuthPage/Auth";
 import { ToastContainer } from "react-toastify";
 import "react-toastify/dist/ReactToastify.css";
 import Home from "./components/Home/Home";
+import Portfolio from "./components/Portfolio/Portfolio";
 import Navbar from "./components/Navbar/Navbar";
 import NotFound from "./components/ErrorPages/NotFound";
 import ServerError from "./components/ErrorPages/ServerError";
@@ -31,6 +32,7 @@ function App() {
 				}
 			>
 				<Route path="/" element={<Home />} />
+				<Route path="/portfolio" element={<Portfolio />} />
 				<Route path="/auth" element={<Auth />} />
 			</Route>
 
