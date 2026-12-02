@@ -1,12 +1,17 @@
 import { Request, Response, Router } from "express";
 import { AppError } from "../../../../shared/error.mjs";
+import { closePortfolioPosition } from "../../exchangeController.js";
 import {
+	getClosedPortfolioPositions,
+	getPortfolioPositionById,
 	getPortfolioPositions,
 	getPortfolioSummary,
 	getPortfolioTradeHistory,
 } from "../../portfolio.js";
 import {
+	closePositionBodyValidation,
 	portfolioHistoryQueryValidation,
+	portfolioPositionIdParamValidation,
 	portfolioPositionsQueryValidation,
 } from "../../validations/portfolioValidations.js";
 import { auth } from "../middlewares/auth.js";
@@ -48,6 +53,52 @@ router.get(
 		const { assetId } = portfolioPositionsQueryValidation.parse(req.query);
 		const positions = await getPortfolioPositions(userId, assetId);
 		res.status(200).json(positions);
+	})
+);
+
+/**
+ * GET /api/portfolio/positions/history
+ * Returns the authenticated user's closed position history.
+ */
+router.get(
+	"/positions/history",
+	auth,
+	asyncHandler(async (req: Request, res: Response) => {
+		const userId = getAuthenticatedUserId(req);
+		const options = portfolioHistoryQueryValidation.parse(req.query);
+		const positions = await getClosedPortfolioPositions(userId, options);
+		res.status(200).json(positions);
+	})
+);
+
+/**
+ * GET /api/portfolio/positions/:positionId
+ * Returns a specific position owned by the authenticated user.
+ */
+router.get(
+	"/positions/:positionId",
+	auth,
+	asyncHandler(async (req: Request, res: Response) => {
+		const userId = getAuthenticatedUserId(req);
+		const { positionId } = portfolioPositionIdParamValidation.parse(req.params);
+		const position = await getPortfolioPositionById(userId, positionId);
+		res.status(200).json(position);
+	})
+);
+
+/**
+ * POST /api/portfolio/positions/:positionId/close
+ * Closes (partially or fully) an open position owned by the authenticated user.
+ */
+router.post(
+	"/positions/:positionId/close",
+	auth,
+	asyncHandler(async (req: Request, res: Response) => {
+		const userId = getAuthenticatedUserId(req);
+		const { positionId } = portfolioPositionIdParamValidation.parse(req.params);
+		const body = closePositionBodyValidation.parse(req.body ?? {});
+		const order = await closePortfolioPosition(userId, positionId, body);
+		res.status(200).json({ message: "success", order });
 	})
 );
 

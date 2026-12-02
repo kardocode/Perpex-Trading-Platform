@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { Order_Type } from "../generated/prisma/client.js";
 import { getAssetFromSymbol, isValidSymbol } from "../store/assetStore.js";
 
 function resolveSymbol(symbol: string): string | null {
@@ -58,3 +59,37 @@ export const portfolioHistoryQueryValidation = z
 		limit: data.limit,
 		offset: data.offset,
 	}));
+
+/**
+ * Validates positionId route parameter.
+ */
+export const portfolioPositionIdParamValidation = z.object({
+	positionId: z.string().trim().min(1, "positionId is required."),
+});
+
+/**
+ * Validates optional request body for POST /api/portfolio/positions/:positionId/close.
+ */
+export const closePositionBodyValidation = z
+	.object({
+		quantity: z.coerce
+			.number()
+			.positive("Close quantity must be greater than zero.")
+			.finite("Close quantity must be a finite number.")
+			.optional(),
+		type: z.enum([Order_Type.MARKET, Order_Type.LIMIT]).optional(),
+		price: z.coerce
+			.number()
+			.positive("Price must be greater than zero.")
+			.finite("Price must be a finite number.")
+			.optional(),
+	})
+	.superRefine((obj, ctx) => {
+		if (obj.type === Order_Type.LIMIT && obj.price === undefined) {
+			ctx.addIssue({
+				code: "custom",
+				message: "Price is required for a limit close order.",
+				path: ["price"],
+			});
+		}
+	});

@@ -67,3 +67,20 @@ export function adjustCandle(assetId: Asset["id"], resolution: Resolution, trade
 export function getContractPrice(assetId: Asset["id"]) {
 	return getLatestCandle(assetId, Resolution.ONE_MINUTE).close;
 }
+
+export function snapshotCandles(): LatestCandleByAssetAndResolution | null {
+	if (!latestCandles) return null;
+	const snapshot: LatestCandleByAssetAndResolution = new Map();
+	for (const [key, candle] of latestCandles) {
+		snapshot.set(key, {
+			...candle,
+			timestamp: new Date(candle.timestamp),
+		});
+	}
+	return snapshot;
+}
+
+export function restoreCandles(snapshot: LatestCandleByAssetAndResolution | null) {
+	if (!snapshot) return;
+	latestCandles = snapshot;
+}
