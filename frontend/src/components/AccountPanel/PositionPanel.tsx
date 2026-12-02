@@ -1,5 +1,11 @@
+import { useState } from "react";
+import axios from "axios";
+import { toast } from "react-toastify";
+import { v4 as uuid } from "uuid";
 import type { Position } from "../../../../backend/src/generated/prisma";
+import type { ClosePositionResponse } from "../../../../shared/types.mjs";
 import { useUpdateAsset } from "../../lib/hooks/assetHooks";
+import { extractApiErrorMessage } from "../../lib/hooks/portfolioHooks";
 import { usePositions } from "../../lib/hooks/positionHooks";
 import { useMarkPrice } from "../../lib/hooks/pricesHooks";
 import { useStore } from "../../lib/store/store";
@@ -39,10 +45,33 @@ export default PositionPanel;
 
 function PositionRow({ position }: { position: Position }) {
 	const getAsset = useStore((state) => state.getAsset);
+	const fetchAccountMetrics = useStore((state) => state.fetchAccountMetrics);
+	const fetchPositions = useStore((state) => state.fetchPositions);
+	const fetchOrders = useStore((state) => state.fetchOrders);
+	const [isClosing, setIsClosing] = useState(false);
 	const asset = getAsset(position.assetId);
 	const markPriceHolder = useMarkPrice(asset!); // because by this time all the assets have been fetched.
 
 	const updateAsset = useUpdateAsset();
+
+	const handleMarketClose = async () => {
+		if (isClosing) return;
+		setIsClosing(true);
+		const idempotencyKey = uuid();
+		try {
+			await axios.post<ClosePositionResponse>(
+				`/api/portfolio/positions/${encodeURIComponent(position.id)}/close`,
+				{ idempotencyKey },
+				{ headers: { "Idempotency-Key": idempotencyKey } }
+			);
+			toast.success(`${asset?.symbol ?? ""}/USDC position closed.`);
+			await Promise.allSettled([fetchAccountMetrics(), fetchPositions(), fetchOrders()]);
+		} catch (err) {
+			toast.error(extractApiErrorMessage(err, "Failed to close position."));
+		} finally {
+			setIsClosing(false);
+		}
+	};
 
 	const markPrice = markPriceHolder.status === "ready" ? markPriceHolder.data : null;
 
@@ -55,8 +84,6 @@ function PositionRow({ position }: { position: Position }) {
 		pnlPercent = (pnl / (position.quantity * position.average_price)) * 100;
 		pnlString = pnl.toFixed(2);
 	}
-
-	console.log;
 
 	return (
 		<tr className="border-[rgba(145,123,123,0.08)] border-t-[1px] cursor-default hover:bg-background-3">
@@ -87,7 +114,14 @@ function PositionRow({ position }: { position: Position }) {
 			<td className="text-blue-600 font-semibold text-sm">
 				<span className="cursor-pointer">LIMIT</span>
 				<br />
-				<span className="cursor-pointer">MARKET</span>
+				<button
+					type="button"
+					onClick={handleMarketClose}
+					disabled={isClosing}
+					className="cursor-pointer disabled:opacity-50"
+				>
+					{isClosing ? "CLOSING..." : "MARKET"}
+				</button>
 			</td>
 		</tr>
 	);

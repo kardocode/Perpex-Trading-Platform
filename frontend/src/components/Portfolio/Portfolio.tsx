@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { FiArrowLeft, FiRefreshCw } from "react-icons/fi";
 import { toast } from "react-toastify";
-import type { PortfolioPosition } from "../../../../shared/types.mjs";
+import type { ClosePositionRequest, PortfolioPosition } from "../../../../shared/types.mjs";
 import { useInitializeAccountMetrics } from "../../lib/hooks/accountHooks";
 import { useAllAssets, useInitializeAllAssets, useUpdateAsset } from "../../lib/hooks/assetHooks";
 import { extractApiErrorMessage, usePortfolioDashboard } from "../../lib/hooks/portfolioHooks";
@@ -10,6 +10,7 @@ import { useStore } from "../../lib/store/store";
 import Loading from "../Loading";
 import Button from "../Navbar/Button";
 import AccountOverview from "./AccountOverview";
+import { ClosePositionModal } from "./ClosePositionModal";
 import OpenPositionsTable from "./OpenPositionsTable";
 import TradeHistorySection from "./TradeHistorySection";
 
@@ -20,7 +21,7 @@ function Portfolio() {
 
 	const [hasVerifiedAuth, setHasVerifiedAuth] = useState<boolean>(authStatus === "authenticated");
 	const [symbolFilter, setSymbolFilter] = useState<string>("");
-	const [closingPositionId, setClosingPositionId] = useState<string | null>(null);
+	const [closingPosition, setClosingPosition] = useState<PortfolioPosition | null>(null);
 
 	useInitializeAllAssets();
 	useInitializeAccountMetrics();
@@ -57,16 +58,14 @@ function Portfolio() {
 		navigate("/");
 	};
 
-	const handleDirectClose = async (pos: PortfolioPosition) => {
-		if (closingPositionId) return;
-		setClosingPositionId(pos.id);
+	const handleConfirmClose = async (positionId: string, request: ClosePositionRequest) => {
 		try {
-			await closePosition(pos.id);
-			toast.success(`${pos.symbol}/USDC position closed.`);
+			await closePosition(positionId, request);
+			toast.success("Position closed successfully.");
 		} catch (err) {
-			toast.error(extractApiErrorMessage(err, "Failed to close position."));
-		} finally {
-			setClosingPositionId(null);
+			const message = extractApiErrorMessage(err, "Failed to close position.");
+			toast.error(message);
+			throw new Error(message);
 		}
 	};
 
@@ -197,13 +196,18 @@ function Portfolio() {
 
 			<OpenPositionsTable
 				positions={positions}
-				closingPositionId={closingPositionId}
 				onSelectAsset={handleSelectAsset}
-				onRequestClose={handleDirectClose}
+				onRequestClose={(pos) => setClosingPosition(pos)}
 				onNavigateTrade={() => navigate("/")}
 			/>
 
 			<TradeHistorySection history={history} closedPositions={closedPositions} />
+
+			<ClosePositionModal
+				position={closingPosition}
+				onCloseModal={() => setClosingPosition(null)}
+				onConfirmClose={handleConfirmClose}
+			/>
 		</div>
 	);
 }

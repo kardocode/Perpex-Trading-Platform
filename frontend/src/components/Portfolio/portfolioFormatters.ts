@@ -23,20 +23,12 @@ export function formatCurrency(
 	return `$${absFormatted}`;
 }
 
-export function formatPnl(value: number | null | undefined): string {
-	return formatCurrency(value, { signed: true });
-}
-
 export function formatSignedPercent(value: number | null | undefined, decimals = 2): string {
 	if (value === null || value === undefined || !Number.isFinite(value)) {
 		return "—";
 	}
 	const sign = value > 0 ? "+" : value < 0 ? "-" : "";
 	return `${sign}${Math.abs(value).toFixed(decimals)}%`;
-}
-
-export function formatPercent(value: number): string {
-	return formatSignedPercent(value);
 }
 
 export function formatQuantity(quantity: number, referencePrice?: number | null): string {
@@ -74,29 +66,6 @@ export function formatTimestamp(value: Date | string): string {
 		minute: "2-digit",
 		second: "2-digit",
 	});
-}
-
-export function formatTimeAgo(date: Date): string {
-	const minInMs = 1000 * 60;
-	const hourInMs = minInMs * 60;
-	const dayInMs = hourInMs * 24;
-	const weekInMs = dayInMs * 7;
-	const monthInMs = weekInMs * 4;
-
-	const timeDiff = Date.now() - date.getTime();
-	if (timeDiff < minInMs) {
-		return "Just now";
-	} else if (timeDiff < hourInMs) {
-		return `${Math.floor(timeDiff / minInMs)} minutes ago`;
-	} else if (timeDiff < dayInMs) {
-		return `${Math.floor(timeDiff / hourInMs)} hours ago`;
-	} else if (timeDiff < weekInMs) {
-		return `${Math.floor(timeDiff / dayInMs)} days ago`;
-	} else if (timeDiff < monthInMs) {
-		return `${Math.floor(timeDiff / weekInMs)} weeks ago`;
-	} else {
-		return date.toDateString();
-	}
 }
 
 export function getPnlTextClass(value: number | null | undefined): string {

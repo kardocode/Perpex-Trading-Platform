@@ -9,7 +9,6 @@ import {
 
 type OpenPositionsTableProps = {
 	positions: PortfolioPosition[];
-	closingPositionId?: string | null;
 	onSelectAsset: (assetId: string) => void;
 	onRequestClose: (position: PortfolioPosition) => void;
 	onNavigateTrade: () => void;
@@ -17,7 +16,6 @@ type OpenPositionsTableProps = {
 
 export function OpenPositionsTable({
 	positions,
-	closingPositionId = null,
 	onSelectAsset,
 	onRequestClose,
 	onNavigateTrade,
@@ -72,9 +70,7 @@ export function OpenPositionsTable({
 								</tr>
 							</thead>
 							<tbody className="divide-y divide-background-4 text-gray-200">
-								{positions.map((pos) => {
-									const isClosing = closingPositionId === pos.id;
-									return (
+								{positions.map((pos) => (
 										<tr key={pos.id} className="hover:bg-background-3/70 transition-colors">
 											<td className="py-3 px-4 whitespace-nowrap">
 												<button
@@ -133,24 +129,20 @@ export function OpenPositionsTable({
 											<td className="py-3 px-4 text-right whitespace-nowrap">
 												<button
 													type="button"
-													disabled={isClosing}
 													onClick={() => onRequestClose(pos)}
-													className="px-3 py-1.5 rounded text-xs font-medium bg-background-red text-price-red hover:opacity-90 cursor-pointer disabled:opacity-50"
+													className="px-3 py-1.5 rounded text-xs font-medium bg-background-red text-price-red hover:opacity-90 cursor-pointer"
 												>
-													{isClosing ? "Closing..." : "Close"}
+													Close
 												</button>
 											</td>
 										</tr>
-									);
-								})}
+								))}
 							</tbody>
 						</table>
 					</div>
 
 					<div className="md:hidden divide-y divide-background-4">
-						{positions.map((pos) => {
-							const isClosing = closingPositionId === pos.id;
-							return (
+						{positions.map((pos) => (
 								<div key={pos.id} className="p-4 space-y-3">
 									<div className="flex items-center justify-between gap-2">
 										<div className="flex items-center gap-2">
@@ -173,11 +165,10 @@ export function OpenPositionsTable({
 										</div>
 										<button
 											type="button"
-											disabled={isClosing}
 											onClick={() => onRequestClose(pos)}
-											className="px-3 py-1 rounded text-xs font-medium bg-background-red text-price-red cursor-pointer disabled:opacity-50"
+											className="px-3 py-1 rounded text-xs font-medium bg-background-red text-price-red cursor-pointer"
 										>
-											{isClosing ? "Closing..." : "Close"}
+											Close
 										</button>
 									</div>
 
@@ -205,8 +196,7 @@ export function OpenPositionsTable({
 										</div>
 									</div>
 								</div>
-							);
-						})}
+						))}
 					</div>
 				</>
 			)}

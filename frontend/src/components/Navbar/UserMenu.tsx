@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { useNavigate } from "react-router-dom";
 import { useBalance } from "../../lib/hooks/accountHooks";
 import { useStore } from "../../lib/store/store";
 
@@ -7,6 +8,7 @@ function UserMenu() {
 	const balance = useBalance();
 	const menuRef = useRef<null | HTMLDivElement>(null);
 	const signOut = useStore((state)=>state.signOut);
+	const navigate = useNavigate();
 	function openMenu() {
 		if (menuRef.current) {
 			menuRef.current.style.display = "";
@@ -59,6 +61,18 @@ function UserMenu() {
 									{" "}
 									<img src="/icons/usdc.png" className="inline" /> USDC --&gt; {balance.status==="ready"?balance.data:0}
 								</span>
+							</div>
+						</div>
+
+						<div className=" border-b-1 pb-3 my-5 border-gray-800">
+							<div
+								onClick={() => {
+									if (menuRef.current) menuRef.current.style.display = "none";
+									navigate("/portfolio");
+								}}
+								className="px-2 cursor-pointer hover:text-text-blue"
+							>
+								<p>Portfolio Dashboard</p>
 							</div>
 						</div>
 
