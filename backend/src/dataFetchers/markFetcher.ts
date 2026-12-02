@@ -5,7 +5,12 @@ import { getAllAssets, getAssetFromSymbol } from "../store/assetStore.js";
 import { updateMarkPrice } from "../store/priceStore.js";
 
 export function streamMarkPrices() {
-	const baseUrl = "wss://fstream.binance.com/";
+	// Binance routes USD-M market streams by path: markPrice belongs to
+	// /market, so the combined stream must be opened under
+	// wss://fstream.binance.com/market/stream. The legacy unrouted
+	// /stream path only delivers /public data (e.g. @depth) and silently
+	// sends nothing for @markPrice — see issue #15.
+	const baseUrl = "wss://fstream.binance.com/market/";
 	const streams = getAllAssets().map((asset) => asset.symbol.toLowerCase() + "usdc@markPrice@1s").join("/");
 
 	const fullUrl = baseUrl + "stream?streams=" + streams;

@@ -76,7 +76,10 @@ export const createMarkPriceSlice: StateCreator<Store, [], [], MarkPriceSlice> =
 		let retries = 0;
 
 		const connect = () => {
-			const ws = new WebSocket(`wss://fstream.binance.com/ws/${symbol}@markPrice`);
+			// Binance routes USD-M market streams by path: markPrice belongs
+			// to /market. The legacy unrouted /ws path only delivers /public
+			// data and silently sends nothing for @markPrice — see issue #15.
+			const ws = new WebSocket(`wss://fstream.binance.com/market/ws/${symbol}@markPrice`);
 			ws.onmessage = (event) => {
 				const data = JSON.parse(event.data);
 				const markPrice = parseFloat(data.p); // `p` = mark price
