@@ -5,8 +5,11 @@ import { addAccountMetricResponse, respondToSubscribers } from "./webSocket/util
 import { UserWithPositionsAndOpenOrders } from "./types.js";
 import { v4 as uuid } from "uuid";
 import { PlaceOrder } from "../../shared/types.mjs";
-import { getMarkPrice } from "./store/priceStore.js";
 import { getAllUsers } from "./store/userStore.js";
+import {
+	calculateAccountEquity,
+	calculateTotalUnrealizedPnl,
+} from "./services/portfolioCalculationService.js";
 // this array will include all the functions that will run and
 export let databaseActions: Array<() => PrismaPromise<any>>;
 
@@ -86,17 +89,9 @@ async function liquidateUser(user: UserWithPositionsAndOpenOrders) {
 
 export async function checkLiquidation() {
 	const users = getAllUsers();
-	for (const [userId, user] of users) {
-		let pnl = 0;
-		for (const [positionId, position] of user.positions) {
-			const markPrice = getMarkPrice(position.assetId);
-			let profit = (markPrice - position.average_price) * position.quantity;
-			if (position.side === Side.ASK) {
-				profit = -profit;
-			}
-			pnl += profit;
-		}
-		const accountEquity = user.usdc + pnl - user.funding_unpaid;
+	for (const [, user] of users) {
+		const { unrealizedPnl } = calculateTotalUnrealizedPnl(user.positions.values());
+		const accountEquity = calculateAccountEquity(user.usdc, unrealizedPnl, user.funding_unpaid);
 		if (accountEquity < user.maintenanceMargin) {
 			await liquidateUser(user);
 		}

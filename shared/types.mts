@@ -96,6 +96,50 @@ export type AccountMetrics = {
 	unpaidFunding: number;
 };
 
+export type PortfolioSummary = {
+	balance: number;
+	availableBalance: number;
+	usedMargin: number;
+	totalEquity: number;
+	realizedPnl: number;
+	unrealizedPnl: number;
+	unpaidFunding: number;
+	maintenanceMargin: number;
+	totalDeposited: number;
+	totalWithdrawn: number;
+	totalFeesPaid: number;
+	totalFundingPaid: number;
+};
+
+export type PortfolioPosition = {
+	id: Position["id"];
+	assetId: Asset["id"];
+	portfolioId: Position["portfolioId"];
+	symbol: Asset["symbol"];
+	side: "LONG" | "SHORT";
+	quantity: number;
+	entryPrice: number;
+	markPrice: number | null;
+	unrealizedPnl: number | null;
+	pnlPercentage: number | null;
+	realizedPnl: number;
+	initialMargin: number;
+	leverage: number;
+	createdAt: Date;
+	updatedAt: Date;
+};
+
+export type PortfolioTradeHistoryItem = {
+	id: string;
+	assetId: Asset["id"];
+	symbol: Asset["symbol"];
+	side: "BUY" | "SELL";
+	executionPrice: number;
+	quantity: number;
+	fees: number | null;
+	timestamp: Date;
+};
+
 export type UserIdentity = {
 	name: User["name"],
 	img_url: User["img_url"],

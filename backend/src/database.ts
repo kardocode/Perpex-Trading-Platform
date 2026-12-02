@@ -1,4 +1,15 @@
-import { Asset, Order, Order_Status, Position, PrismaClient, PrismaPromise, Resolution, Trade, User } from "./generated/prisma/client.js";
+import {
+	Asset,
+	Financial_Record_Type,
+	Order,
+	Order_Status,
+	Position,
+	PrismaClient,
+	PrismaPromise,
+	Resolution,
+	Trade,
+	User,
+} from "./generated/prisma/client.js";
 import { Candle, UserWithPositionsAndOpenOrders } from "./types.js";
 import { OrderWithRequiredPrice, TradeLite } from "../../shared/types.mjs";
 import configData from "../../shared/config.mjs"
@@ -66,6 +77,7 @@ export function updatePositionInDB(position: Position) {
 			side: position.side,
 			average_price: position.average_price,
 			quantity: position.quantity,
+			realized_pnl: position.realized_pnl,
 			updatedAt: position.updatedAt,
 		},
 	});
@@ -167,6 +179,55 @@ export function getUsersWithPositionsFromDB() {
 		},
 		include: {
 			positions: true,
+		},
+	});
+}
+
+export function getPortfolioRecordFromDB(userId: User["id"]) {
+	return prisma.portfolio.findUnique({
+		where: {
+			userId,
+		},
+	});
+}
+
+export function getFinancialRecordsByUserFromDB(userId: User["id"]) {
+	return prisma.financial_Record.findMany({
+		where: {
+			userId,
+		},
+		select: {
+			type: true,
+			amount: true,
+		},
+		orderBy: {
+			createdAt: "desc",
+		},
+	});
+}
+
+export function getUserPortfolioFromDB(userId: User["id"]) {
+	return prisma.user.findUnique({
+		where: {
+			id: userId,
+		},
+		omit: {
+			password: true,
+		},
+		include: {
+			portfolio: true,
+			positions: true,
+			orders: {
+				where: {
+					status: Order_Status.OPEN,
+				},
+			},
+			financial_records: {
+				select: {
+					type: true,
+					amount: true,
+				},
+			},
 		},
 	});
 }
@@ -309,5 +370,38 @@ export function getTradeHistoryFromDB(assetId: Asset["id"], limit: number): Pris
 			createdAt: "desc",
 		},
 		take: limit,
+	});
+}
+
+export function getUserTradeHistoryFromDB(
+	userId: User["id"],
+	options?: { assetId?: Asset["id"]; limit?: number; offset?: number }
+) {
+	return prisma.trade.findMany({
+		where: {
+			OR: [{ buyerId: userId }, { sellerId: userId }],
+			...(options?.assetId ? { assetId: options.assetId } : {}),
+		},
+		include: {
+			asset: {
+				select: {
+					symbol: true,
+				},
+			},
+			financial_records: {
+				where: {
+					userId,
+					type: Financial_Record_Type.TRADING_FEE,
+				},
+				select: {
+					amount: true,
+				},
+			},
+		},
+		orderBy: {
+			createdAt: "desc",
+		},
+		take: options?.limit ?? configData.trade_book_size,
+		skip: options?.offset ?? 0,
 	});
 }

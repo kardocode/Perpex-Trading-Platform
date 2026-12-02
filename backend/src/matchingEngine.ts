@@ -4,6 +4,12 @@ import { AppError } from "../../shared/error.mjs";
 import config from "../../shared/config.mjs";
 import { calculateFee, calculateMaintenanceMargin, calculateMarginWithFee, calculateMarginWithoutFee, calculateUserPnl } from "./utils.js";
 import {
+	calculateAccountEquity,
+	calculateAvailableBalance,
+	calculatePositionRealizedPnl,
+} from "./services/portfolioCalculationService.js";
+import { UserWithPositionsAndOpenOrders } from "./types.js";
+import {
 	addOrderToDB,
 	addPositionToDB,
 	addTradeToDB,
@@ -172,6 +178,27 @@ function closeLiquidatedPosition(userId: User["id"], assetId: Asset["id"]) {
 	addPositionResponse(position);
 }
 
+function realizeClosedPortion(
+	user: UserWithPositionsAndOpenOrders,
+	position: Position,
+	closedQuantity: number,
+	exitPrice: number
+): number {
+	adjustMaintainanceMargin(user, -calculateMaintenanceMargin(position.average_price, closedQuantity));
+	adjustInitialMargin(user, -calculateMarginWithoutFee(position.average_price, closedQuantity, position.leverage));
+
+	const { grossPnl } = calculatePositionRealizedPnl(
+		position.side,
+		closedQuantity,
+		position.average_price,
+		exitPrice
+	);
+	// adjustUsdc subtracts its argument from user.usdc, so pass -grossPnl to credit profit / debit loss.
+	adjustUsdc(user, -grossPnl);
+	databaseActions.push(() => appendUserBalanceInDB(user.id, grossPnl));
+	return grossPnl;
+}
+
 function makePosition(userId: User["id"], assetId: Asset["id"], side: Side, quantity: number, price: number, leverage: number, is_maker: boolean) {
 	const user = getUser(userId);
 	const position = getPositionOfUser(user, assetId);
@@ -192,9 +219,11 @@ function makePosition(userId: User["id"], assetId: Asset["id"], side: Side, quan
 			side,
 			assetId,
 			userId: user.id,
+			portfolioId: null,
 			average_price: price,
 			quantity,
 			leverage,
+			realized_pnl: 0,
 			createdAt: new Date(Date.now()),
 			updatedAt: new Date(Date.now()),
 		};
@@ -228,48 +257,22 @@ function makePosition(userId: User["id"], assetId: Asset["id"], side: Side, quan
 
 	// remaining cases are only those where position is being made to the opposite direction.
 	if (position.quantity > quantity) {
-		// reducing earlier margin that was already added.
-		adjustMaintainanceMargin(user, -calculateMaintenanceMargin(position.average_price, quantity));
-		adjustInitialMargin(user, -calculateMarginWithoutFee(quantity, position.average_price, leverage));
-
-		// adding profit
-		let profit = 0;
-		if (position.side === Side.BID) {
-			// long
-			profit = quantity * (price - position.average_price);
-		} else {
-			// short
-			profit = quantity * (position.average_price - price);
-		}
-		adjustUsdc(user, profit);
-		databaseActions.push(() => appendUserBalanceInDB(user.id, profit));
+		const realizedPnl = realizeClosedPortion(user, position, quantity, price);
 
 		// price will be same
 		position.quantity -= quantity;
+		position.realized_pnl += realizedPnl;
 		position.updatedAt = new Date(Date.now());
 
 		databaseActions.push(() => updatePositionInDB(position));
 		addPositionResponse(position);
 		addAccountMetricResponse(user);
 	} else if (position.quantity === quantity) {
-		// reducing earlier margin that was already added.
-		adjustMaintainanceMargin(user, -calculateMaintenanceMargin(position.average_price, quantity));
-		adjustInitialMargin(user, -calculateMarginWithoutFee(quantity, position.average_price, leverage));
-
-		// adding profit
-		let profit = 0;
-		if (position.side === Side.BID) {
-			// long
-			profit = quantity * (price - position.average_price);
-		} else {
-			// short
-			profit = quantity * (position.average_price - price);
-		}
-		adjustUsdc(user, profit);
-		databaseActions.push(() => appendUserBalanceInDB(user.id, profit));
+		const realizedPnl = realizeClosedPortion(user, position, quantity, price);
 
 		position.quantity = 0;
 		position.average_price = 0;
+		position.realized_pnl += realizedPnl;
 		position.updatedAt = new Date(Date.now());
 
 		// now since the position is 0 remove the position from position Array;
@@ -282,29 +285,16 @@ function makePosition(userId: User["id"], assetId: Asset["id"], side: Side, quan
 	} else {
 		const oppositeQuantity = quantity - position.quantity;
 
-		// first removing initial margin
-		adjustMaintainanceMargin(user, -calculateMaintenanceMargin(position.average_price, position.quantity));
-		adjustInitialMargin(user, -calculateMarginWithoutFee(position.quantity, position.average_price, leverage));
+		realizeClosedPortion(user, position, position.quantity, price);
 
 		// then adding the margin created by opposite position.
-
 		adjustMaintainanceMargin(user, calculateMaintenanceMargin(price, oppositeQuantity));
 		adjustInitialMargin(user, calculateMarginWithoutFee(oppositeQuantity, price, leverage));
 
-		// adding profit for the position that is closed,
-		let profit = 0;
-		if (position.side === Side.BID) {
-			// long
-			profit = position.quantity * (price - position.average_price);
-		} else {
-			// short
-			profit = position.quantity * (position.average_price - price);
-		}
-		adjustUsdc(user, profit);
-		databaseActions.push(() => appendUserBalanceInDB(user.id, profit));
-
 		position.quantity = oppositeQuantity;
 		position.average_price = price;
+		position.leverage = leverage;
+		position.realized_pnl = 0;
 		position.updatedAt = new Date(Date.now());
 		position.side = side; // in this case the side also changed.
 
@@ -320,8 +310,8 @@ export function matchingEngine(order: Order, isLiquidation: Boolean = false) {
 	const marginRequired = calculateMarginAndCheckLiquidity(order);
 
 	if (!isLiquidation) {
-		const accountEquity = user.usdc - user.funding_unpaid + calculateUserPnl(user);
-		const availableMargin = accountEquity - user.initialMargin - user.orderMargin;
+		const accountEquity = calculateAccountEquity(user.usdc, calculateUserPnl(user), user.funding_unpaid);
+		const availableMargin = calculateAvailableBalance(accountEquity, user.initialMargin + user.orderMargin);
 		if (availableMargin < marginRequired) {
 			throw new AppError(`You doesn't have enough margin for the trade.`, 422);
 		}
