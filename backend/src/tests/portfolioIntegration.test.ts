@@ -148,7 +148,8 @@ mock.module("../database.js", {
 					(r) =>
 						r.tradeId === t.id &&
 						r.userId === userId &&
-						r.type === Financial_Record_Type.TRADING_FEE
+						(r.type === Financial_Record_Type.TRADING_FEE ||
+							r.type === Financial_Record_Type.REALIZED_PNL)
 				),
 			}));
 		},
@@ -389,6 +390,7 @@ const [
 	{
 		placeOrder,
 		executeOrderCancellation,
+		cancelAllUserOrders,
 		executeDeposit,
 		processExecutedTrade,
 		closePortfolioPosition,
@@ -616,6 +618,11 @@ describe("Portfolio Integration with Matching Engine, Position Lifecycle & Finan
 		const tradeHistory = await getPortfolioTradeHistory("trader-1");
 		assert.equal(tradeHistory.length, 4);
 		assert.ok(tradeHistory.every((item) => item.fees !== null && item.fees > 0));
+		closeTo(
+			tradeHistory.reduce((sum, item) => sum + (item.realizedPnl ?? 0), 0),
+			60
+		);
+		assert.equal(tradeHistory.filter((item) => item.realizedPnl === null).length, 2);
 	});
 
 	it("handles position reversal (LONG -> SHORT) while preserving the closed position history", async () => {
@@ -1287,5 +1294,91 @@ describe("Portfolio Integration with Matching Engine, Position Lifecycle & Finan
 				(r) => r.userId === "trader-1" && r.type === Financial_Record_Type.LIQUIDATION
 			)
 		);
+	});
+
+	it("supports Idempotency-Key replays on position closure and batch/idempotent order cancellation", async () => {
+		// Open LONG 2 SOL @ 100
+		await placeOrder(
+			{ type: Order_Type.LIMIT, side: Side.ASK, assetId: "asset-sol", price: 100, quantity: 2, leverage: 5 },
+			"maker-1"
+		);
+		await placeOrder(
+			{ type: Order_Type.MARKET, side: Side.BID, assetId: "asset-sol", quantity: 2, leverage: 5 },
+			"trader-1"
+		);
+		await placeOrder(
+			{ type: Order_Type.LIMIT, side: Side.BID, assetId: "asset-sol", price: 105, quantity: 5, leverage: 5 },
+			"maker-1"
+		);
+		const pos = getUser("trader-1").positions.get("asset-sol")!;
+
+		// Idempotent partial close with same Idempotency-Key replays cleanly without double closing
+		const key1 = "idemp-partial-1";
+		const res1 = await fetch(`${baseUrl}/api/portfolio/positions/${pos.id}/close`, {
+			method: "POST",
+			headers: {
+				"Content-Type": "application/json",
+				"Idempotency-Key": key1,
+				Cookie: makeAuthCookie("trader-1"),
+			},
+			body: JSON.stringify({ quantity: 1 }),
+		});
+		assert.equal(res1.status, 200);
+		assert.equal(getUser("trader-1").positions.get("asset-sol")?.quantity, 1);
+
+		const res1Replay = await fetch(`${baseUrl}/api/portfolio/positions/${pos.id}/close`, {
+			method: "POST",
+			headers: {
+				"Content-Type": "application/json",
+				"Idempotency-Key": key1,
+				Cookie: makeAuthCookie("trader-1"),
+			},
+			body: JSON.stringify({ quantity: 1 }),
+		});
+		assert.equal(res1Replay.status, 200);
+		assert.equal(getUser("trader-1").positions.get("asset-sol")?.quantity, 1);
+
+		// Idempotent full close succeeds once and replays 200 even after position reaches quantity 0
+		const key2 = "idemp-full-2";
+		const full1 = await fetch(`${baseUrl}/api/portfolio/positions/${pos.id}/close`, {
+			method: "POST",
+			headers: {
+				"Content-Type": "application/json",
+				"Idempotency-Key": key2,
+				Cookie: makeAuthCookie("trader-1"),
+			},
+			body: JSON.stringify({}),
+		});
+		assert.equal(full1.status, 200);
+		assert.equal(getUser("trader-1").positions.size, 0);
+
+		const fullReplay = await fetch(`${baseUrl}/api/portfolio/positions/${pos.id}/close`, {
+			method: "POST",
+			headers: {
+				"Content-Type": "application/json",
+				"Idempotency-Key": key2,
+				Cookie: makeAuthCookie("trader-1"),
+			},
+			body: JSON.stringify({}),
+		});
+		assert.equal(fullReplay.status, 200);
+		assert.equal(getUser("trader-1").positions.size, 0);
+
+		// Cancel 12 open orders (> CANCEL_BATCH_SIZE) cleanly & handle non-existent/already-cancelled IDs idempotently
+		for (let i = 0; i < 12; i++) {
+			await placeOrder(
+				{ type: Order_Type.LIMIT, side: Side.ASK, assetId: "asset-sol", price: 120 + i, quantity: 1, leverage: 2 },
+				"maker-1"
+			);
+		}
+		const maker = getUser("maker-1");
+		const makerOrderIds = Array.from(maker.orders.keys());
+		assert.ok(makerOrderIds.length >= 12);
+
+		await executeOrderCancellation("maker-1", "non-existent-order-id");
+		await cancelAllUserOrders("maker-1");
+		assert.equal(maker.orders.size, 0);
+		closeTo(maker.orderMargin, 0);
+		await executeOrderCancellation("maker-1", makerOrderIds[0]);
 	});
 });
