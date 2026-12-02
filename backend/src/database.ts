@@ -51,6 +51,7 @@ export type FinancialRecordCreateInput = {
 	amount: number;
 	balance_after: number;
 	description?: string | null;
+	idempotency_key?: string | null;
 	initialTotalDeposited?: number;
 	initialAccountBalance?: number;
 };
@@ -331,9 +332,21 @@ export function findExistingTradeFinancialRecordInDB(
 		userId: User["id"];
 		orderId?: Order["id"] | null;
 		type?: Financial_Record_Type;
+		idempotency_key?: string | null;
 	},
 	tx: PrismaClientOrTx = prisma
 ) {
+	if (params.idempotency_key) {
+		return tx.financial_Record.findUnique({
+			where: {
+				idempotency_key: params.idempotency_key,
+			},
+			select: {
+				id: true,
+			},
+		});
+	}
+
 	return tx.financial_Record.findFirst({
 		where: {
 			tradeId: params.tradeId,
@@ -351,13 +364,14 @@ export async function createFinancialRecordInDB(
 	record: FinancialRecordCreateInput,
 	tx: PrismaClientOrTx = prisma
 ) {
-	if (record.tradeId) {
+	if (record.idempotency_key || record.tradeId) {
 		const existing = await findExistingTradeFinancialRecordInDB(
 			{
-				tradeId: record.tradeId,
+				tradeId: record.tradeId ?? "",
 				userId: record.userId,
 				orderId: record.orderId ?? null,
 				type: record.type,
+				idempotency_key: record.idempotency_key ?? null,
 			},
 			tx
 		);
@@ -392,6 +406,7 @@ export async function createFinancialRecordInDB(
 			amount: record.amount,
 			balance_after: record.balance_after,
 			description: record.description ?? null,
+			idempotency_key: record.idempotency_key ?? null,
 		},
 	});
 }

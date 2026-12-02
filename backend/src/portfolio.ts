@@ -77,6 +77,15 @@ export function makeTradeLegKey(
 	return `${tradeId}:${userId}:${orderOrSide}`;
 }
 
+export function makeTradeFinancialIdempotencyKey(
+	tradeId: Trade["id"],
+	userId: User["id"],
+	orderOrSide: string,
+	type: Financial_Record_Type
+): string {
+	return `trade:${tradeId}:${userId}:${orderOrSide}:${type}`;
+}
+
 export function hasProcessedTradeLeg(key: string): boolean {
 	return processedTradeLegs.has(key);
 }
@@ -639,6 +648,7 @@ export function applyTradeLegToUserPortfolio(params: {
 	}
 
 	// Update cash balance sequentially and build financial ledger entries
+	const orderOrSide = orderId ?? side;
 	if (realizedPnlPositionId !== null) {
 		adjustUsdc(user, -grossRealizedPnl);
 		financialRecords.push({
@@ -652,6 +662,12 @@ export function applyTradeLegToUserPortfolio(params: {
 			amount: grossRealizedPnl,
 			balance_after: user.usdc,
 			description: `Realized PnL on ${tryGetSymbol(trade.assetId)} trade`,
+			idempotency_key: makeTradeFinancialIdempotencyKey(
+				trade.id,
+				user.id,
+				orderOrSide,
+				Financial_Record_Type.REALIZED_PNL
+			),
 			initialAccountBalance: initialBalance,
 			initialTotalDeposited,
 		});
@@ -671,6 +687,12 @@ export function applyTradeLegToUserPortfolio(params: {
 		amount: fee > 0 ? -fee : 0,
 		balance_after: user.usdc,
 		description: `${isMaker ? "Maker" : "Taker"} fee on ${tryGetSymbol(trade.assetId)} trade`,
+		idempotency_key: makeTradeFinancialIdempotencyKey(
+			trade.id,
+			user.id,
+			orderOrSide,
+			Financial_Record_Type.TRADING_FEE
+		),
 		initialAccountBalance: initialBalance,
 		initialTotalDeposited,
 	});

@@ -137,6 +137,9 @@ mock.module("../database.js", {
 		},
 		findExistingTradeFinancialRecordInDB: async (params: any) => {
 			const records = mockDbFinancialRecords.get(params.userId) ?? [];
+			if (params.idempotency_key) {
+				return records.find((r) => r.idempotency_key === params.idempotency_key) ?? null;
+			}
 			return (
 				records.find(
 					(r) =>
@@ -149,6 +152,10 @@ mock.module("../database.js", {
 		},
 		createFinancialRecordInDB: async (record: any) => {
 			const records = mockDbFinancialRecords.get(record.userId) ?? [];
+			if (record.idempotency_key) {
+				const existingKey = records.find((r) => r.idempotency_key === record.idempotency_key);
+				if (existingKey) return null;
+			}
 			if (record.tradeId) {
 				const existing = records.find(
 					(r) =>

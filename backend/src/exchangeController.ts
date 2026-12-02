@@ -36,7 +36,10 @@ import {
 	applyTradeLegToUserPortfolio,
 	buildFinancialRecordAction,
 	buildPortfolioSyncAction,
+	getPortfolioPositionById,
+	getPortfolioSummary,
 	hasProcessedTradeLeg,
+	makeTradeFinancialIdempotencyKey,
 	makeTradeLegKey,
 	markTradeLegProcessed,
 	restoreProcessedTradeLegs,
@@ -208,7 +211,7 @@ function assembleDatabaseActions(ctx: ExchangeStagingContext): Array<ExchangeDat
 }
 
 // Serialized & transactionally consistent exchange operation runner with rollback on DB failure.
-export async function runExchangeOperation(operation: () => void) {
+export async function runExchangeOperation(operation: () => void | Promise<void>) {
 	const run = async () => {
 		const usersSnapshot = snapshotUsersState();
 		const orderbooksSnapshot = snapshotOrderbooks();
@@ -220,7 +223,7 @@ export async function runExchangeOperation(operation: () => void) {
 		activeStaging = staging;
 
 		try {
-			operation();
+			await operation();
 			const actionsToCommit = assembleDatabaseActions(staging);
 			await pushToDatabase(actionsToCommit);
 			respondToSubscribers();
@@ -271,7 +274,8 @@ export async function executeOrderCancellation(userId: User["id"], orderId: Orde
 }
 
 /**
- * Validates ownership and executes a partial or full position close through the matching engine.
+ * Validates ownership and executes a partial or full position close through the matching engine,
+ * returning the executed order along with updated position and portfolio details.
  */
 export async function closePortfolioPosition(
 	userId: User["id"],
@@ -280,7 +284,15 @@ export async function closePortfolioPosition(
 ) {
 	const { closeOrder } = await validateAndBuildClosePositionOrder(userId, positionId, options);
 	await placeOrder(closeOrder, userId);
-	return closeOrder;
+	const [position, portfolio] = await Promise.all([
+		getPortfolioPositionById(userId, positionId),
+		getPortfolioSummary(userId),
+	]);
+	return {
+		order: closeOrder,
+		position,
+		portfolio,
+	};
 }
 
 /**
@@ -351,34 +363,48 @@ export async function processExecutedTrade(params: {
 
 	const buyerLegKey = makeTradeLegKey(trade.id, trade.buyerId, buyerOrderId ?? Side.BID);
 	const sellerLegKey = makeTradeLegKey(trade.id, trade.sellerId, sellerOrderId ?? Side.ASK);
-
-	// Check database ledger in case in-memory state was reset across restarts
-	if (!hasProcessedTradeLeg(buyerLegKey)) {
-		const existingBuyerRecord = await findExistingTradeFinancialRecordInDB({
-			tradeId: trade.id,
-			userId: trade.buyerId,
-			...(buyerOrderId !== null ? { orderId: buyerOrderId } : {}),
-		});
-		if (existingBuyerRecord) {
-			markTradeLegProcessed(buyerLegKey);
-		}
-	}
-
-	if (!hasProcessedTradeLeg(sellerLegKey)) {
-		const existingSellerRecord = await findExistingTradeFinancialRecordInDB({
-			tradeId: trade.id,
-			userId: trade.sellerId,
-			...(sellerOrderId !== null ? { orderId: sellerOrderId } : {}),
-		});
-		if (existingSellerRecord) {
-			markTradeLegProcessed(sellerLegKey);
-		}
-	}
+	const buyerFeeKey = makeTradeFinancialIdempotencyKey(
+		trade.id,
+		trade.buyerId,
+		buyerOrderId ?? Side.BID,
+		Financial_Record_Type.TRADING_FEE
+	);
+	const sellerFeeKey = makeTradeFinancialIdempotencyKey(
+		trade.id,
+		trade.sellerId,
+		sellerOrderId ?? Side.ASK,
+		Financial_Record_Type.TRADING_FEE
+	);
 
 	let buyerProcessed = false;
 	let sellerProcessed = false;
 
-	await runExchangeOperation(() => {
+	await runExchangeOperation(async () => {
+		// Check database ledger inside serialized operation in case in-memory state was reset or concurrent calls race
+		if (!hasProcessedTradeLeg(buyerLegKey)) {
+			const existingBuyerRecord = await findExistingTradeFinancialRecordInDB({
+				tradeId: trade.id,
+				userId: trade.buyerId,
+				...(buyerOrderId !== null ? { orderId: buyerOrderId } : {}),
+				idempotency_key: buyerOrderId !== null ? buyerFeeKey : null,
+			});
+			if (existingBuyerRecord) {
+				markTradeLegProcessed(buyerLegKey);
+			}
+		}
+
+		if (!hasProcessedTradeLeg(sellerLegKey)) {
+			const existingSellerRecord = await findExistingTradeFinancialRecordInDB({
+				tradeId: trade.id,
+				userId: trade.sellerId,
+				...(sellerOrderId !== null ? { orderId: sellerOrderId } : {}),
+				idempotency_key: sellerOrderId !== null ? sellerFeeKey : null,
+			});
+			if (existingSellerRecord) {
+				markTradeLegProcessed(sellerLegKey);
+			}
+		}
+
 		const legs: Array<{
 			userId: User["id"];
 			side: Side;

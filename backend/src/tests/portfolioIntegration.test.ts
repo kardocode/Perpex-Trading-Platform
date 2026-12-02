@@ -245,6 +245,12 @@ mock.module("../database.js", {
 			return updated;
 		},
 		findExistingTradeFinancialRecordInDB: async (params: any) => {
+			if (params.idempotency_key) {
+				return (
+					activeDb.financialRecords.find((r) => r.idempotency_key === params.idempotency_key) ??
+					null
+				);
+			}
 			return (
 				activeDb.financialRecords.find(
 					(r) =>
@@ -269,6 +275,13 @@ mock.module("../database.js", {
 			}
 			if (record.positionId && !activeDb.positions.has(record.positionId)) {
 				throw new Error(`FK violation: Position ${record.positionId} missing before Financial_Record`);
+			}
+
+			if (record.idempotency_key) {
+				const existingKey = activeDb.financialRecords.find(
+					(r) => r.idempotency_key === record.idempotency_key
+				);
+				if (existingKey) return null;
 			}
 
 			if (record.tradeId) {
@@ -569,6 +582,12 @@ describe("Portfolio Integration with Matching Engine, Position Lifecycle & Finan
 			body: JSON.stringify({ type: Order_Type.MARKET }),
 		});
 		assert.equal(closeRes.status, 200);
+		const closeBody = await closeRes.json();
+		assert.equal(closeBody.message, "success");
+		assert.equal(closeBody.position.id, traderPosAfterOpen.id);
+		assert.equal(closeBody.position.quantity, 0);
+		closeTo(closeBody.position.realizedPnl, 60);
+		closeTo(closeBody.portfolio.usedMargin, 0);
 
 		const fullCloseFee = ((135 * 2) / 5) * configData.taker_fee;
 		const totalFees = openFee + addFee + partialCloseFee + fullCloseFee;
@@ -897,6 +916,11 @@ describe("Portfolio Integration with Matching Engine, Position Lifecycle & Finan
 			body: JSON.stringify({ quantity: 1, type: Order_Type.MARKET }),
 		});
 		assert.equal(partialClose.status, 200);
+		const partialCloseBody = await partialClose.json();
+		assert.equal(partialCloseBody.position.id, trader1Pos.id);
+		assert.equal(partialCloseBody.position.quantity, 2);
+		closeTo(partialCloseBody.position.realizedPnl, 10);
+		closeTo(partialCloseBody.portfolio.usedMargin, 40);
 		assert.equal(getUser("trader-1").positions.get("asset-sol")?.quantity, 2);
 
 		// Authorized GET position by owner succeeds
@@ -957,5 +981,107 @@ describe("Portfolio Integration with Matching Engine, Position Lifecycle & Finan
 		// Both maker and taker legs recorded their own distinct Financial_Records on the same tradeId
 		const selfRecords = db.financialRecords.filter((r) => r.userId === "trader-2");
 		assert.equal(selfRecords.length, 3); // maker TRADING_FEE (0), taker REALIZED_PNL (0), taker TRADING_FEE (-selfTakerFee)
+	});
+
+	it("prevents race conditions under concurrent trade execution and allows closing when available margin is below full notional margin", async () => {
+		// Maker provides asks at 100 and 120
+		await placeOrder(
+			{ type: Order_Type.LIMIT, side: Side.ASK, assetId: "asset-sol", price: 100, quantity: 2, leverage: 5 },
+			"maker-1"
+		);
+		await placeOrder(
+			{ type: Order_Type.LIMIT, side: Side.ASK, assetId: "asset-sol", price: 120, quantity: 3, leverage: 5 },
+			"maker-1"
+		);
+
+		// Concurrent placeOrder calls from trader-1 updating the same position and portfolio
+		await Promise.all([
+			placeOrder(
+				{ type: Order_Type.MARKET, side: Side.BID, assetId: "asset-sol", quantity: 2, leverage: 5 },
+				"trader-1"
+			),
+			placeOrder(
+				{ type: Order_Type.MARKET, side: Side.BID, assetId: "asset-sol", quantity: 3, leverage: 5 },
+				"trader-1"
+			),
+		]);
+
+		const pos = getUser("trader-1").positions.get("asset-sol")!;
+		assert.equal(pos.quantity, 5);
+		closeTo(pos.average_price, (2 * 100 + 3 * 120) / 5); // 112
+		const expectedFees =
+			(((100 * 2) / 5) + ((120 * 3) / 5)) * configData.taker_fee;
+		closeTo(db.portfolios.get("trader-1")!.total_fees_paid, expectedFees);
+		closeTo(db.portfolios.get("trader-1")!.account_balance, 10_000 - expectedFees);
+
+		// Concurrent replay of the same trade must only settle once
+		const concurrentTrade = {
+			id: "trade-concurrent-replay",
+			buyerId: "trader-2",
+			sellerId: "maker-1",
+			price: 100,
+			quantity: 1,
+			assetId: "asset-sol",
+			createdAt: new Date(),
+		};
+		db.trades.set(concurrentTrade.id, concurrentTrade);
+		const results = await Promise.all([
+			processExecutedTrade({
+				trade: concurrentTrade,
+				buyerLeverage: 5,
+				sellerLeverage: 5,
+				buyerIsMaker: false,
+				sellerIsMaker: true,
+			}),
+			processExecutedTrade({
+				trade: concurrentTrade,
+				buyerLeverage: 5,
+				sellerLeverage: 5,
+				buyerIsMaker: false,
+				sellerIsMaker: true,
+			}),
+		]);
+		const processedCount = results.filter((r) => r.buyerProcessed).length;
+		assert.equal(processedCount, 1);
+		assert.equal(
+			db.financialRecords.filter((r) => r.tradeId === concurrentTrade.id && r.userId === "trader-2")
+				.length,
+			1
+		);
+		assert.ok(
+			db.financialRecords
+				.filter((r) => r.tradeId === concurrentTrade.id)
+				.every((r) => typeof r.idempotency_key === "string" && r.idempotency_key.length > 0)
+		);
+
+		// Tight-margin close: trader-2 uses >90% of balance in 10x BTC position, then closes via API
+		await executeDeposit("trader-2", 90_000); // ~100,000 total
+		await placeOrder(
+			{ type: Order_Type.LIMIT, side: Side.ASK, assetId: "asset-btc", price: 50000, quantity: 18, leverage: 10 },
+			"maker-1"
+		);
+		await placeOrder(
+			{ type: Order_Type.MARKET, side: Side.BID, assetId: "asset-btc", quantity: 18, leverage: 10 },
+			"trader-2"
+		);
+		// IM = (50000 * 18) / 10 = 90,000; availableBalance ~ 9,964 < 90,000
+		const btcPos = getUser("trader-2").positions.get("asset-btc")!;
+		await placeOrder(
+			{ type: Order_Type.LIMIT, side: Side.BID, assetId: "asset-btc", price: 50000, quantity: 18, leverage: 10 },
+			"maker-1"
+		);
+		const tightCloseRes = await fetch(`${baseUrl}/api/portfolio/positions/${btcPos.id}/close`, {
+			method: "POST",
+			headers: {
+				"Content-Type": "application/json",
+				Cookie: makeAuthCookie("trader-2"),
+			},
+			body: JSON.stringify({ type: Order_Type.MARKET }),
+		});
+		assert.equal(tightCloseRes.status, 200);
+		const tightCloseBody = await tightCloseRes.json();
+		assert.equal(tightCloseBody.position.quantity, 0);
+		// Only the earlier 1 SOL @ 100 (5x => IM = 20) position margin remains; all 90,000 BTC margin is released
+		closeTo(tightCloseBody.portfolio.usedMargin, 20);
 	});
 });
