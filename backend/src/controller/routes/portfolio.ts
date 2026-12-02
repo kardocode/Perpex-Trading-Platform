@@ -97,8 +97,8 @@ router.post(
 		const userId = getAuthenticatedUserId(req);
 		const { positionId } = portfolioPositionIdParamValidation.parse(req.params);
 		const body = closePositionBodyValidation.parse(req.body ?? {});
-		const order = await closePortfolioPosition(userId, positionId, body);
-		res.status(200).json({ message: "success", order });
+		const result = await closePortfolioPosition(userId, positionId, body);
+		res.status(200).json({ message: "success", ...result });
 	})
 );
 

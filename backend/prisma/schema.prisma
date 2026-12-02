@@ -170,18 +170,19 @@ model Portfolio {
 }
 
 model Financial_Record {
-  id            String                @id @default(uuid())
-  userId        String
-  portfolioId   String
-  assetId       String?
-  orderId       String?
-  tradeId       String?
-  positionId    String?
-  type          Financial_Record_Type
-  amount        Float
-  balance_after Float
-  description   String?
-  createdAt     DateTime              @default(now())
+  id              String                @id @default(uuid())
+  userId          String
+  portfolioId     String
+  assetId         String?
+  orderId         String?
+  tradeId         String?
+  positionId      String?
+  type            Financial_Record_Type
+  amount          Float
+  balance_after   Float
+  description     String?
+  idempotency_key String?               @unique
+  createdAt       DateTime              @default(now())
 
   user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
   portfolio Portfolio @relation(fields: [portfolioId], references: [id], onDelete: Cascade)

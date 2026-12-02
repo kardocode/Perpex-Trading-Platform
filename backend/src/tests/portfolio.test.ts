@@ -178,7 +178,11 @@ mock.module("../exchangeController.js", {
 				options
 			);
 			lastCloseOrderCall = { userId, positionId, options, closeOrder };
-			return closeOrder;
+			const [position, portfolio] = await Promise.all([
+				portfolioModuleRef.getPortfolioPositionById(userId, positionId),
+				portfolioModuleRef.getPortfolioSummary(userId),
+			]);
+			return { order: closeOrder, position, portfolio };
 		},
 	},
 });
@@ -721,6 +725,10 @@ describe("Portfolio Backend APIs (Issue #2 aligned with Issue #1 PR #8)", () => 
 				body: JSON.stringify({ quantity: 0.5 }),
 			});
 			assert.equal(okClose.status, 200);
+			const okCloseBody = await okClose.json();
+			assert.equal(okCloseBody.message, "success");
+			assert.equal(okCloseBody.position.id, "pos-a1");
+			assert.ok(okCloseBody.portfolio);
 			const recordedClose = lastCloseOrderCall as { userId: string; positionId: string; options?: any; closeOrder: any } | null;
 			assert.equal(recordedClose?.positionId, "pos-a1");
 			assert.equal(recordedClose?.closeOrder.side, Side.ASK);

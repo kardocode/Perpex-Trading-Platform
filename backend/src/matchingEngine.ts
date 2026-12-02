@@ -240,9 +240,20 @@ export function matchingEngine(order: Order, isLiquidation: Boolean = false) {
 	const marginRequired = calculateMarginAndCheckLiquidity(order);
 
 	if (!isLiquidation) {
+		const existingPosition = getPositionOfUser(user, order.assetId);
+		let effectiveMarginRequired = marginRequired;
+		if (existingPosition && existingPosition.side !== order.side && order.quantity > 0) {
+			if (order.quantity <= existingPosition.quantity + QUANTITY_EPSILON) {
+				effectiveMarginRequired = 0;
+			} else {
+				const excessRatio = (order.quantity - existingPosition.quantity) / order.quantity;
+				effectiveMarginRequired = marginRequired * excessRatio;
+			}
+		}
+
 		const accountEquity = calculateAccountEquity(user.usdc, calculateUserPnl(user), user.funding_unpaid);
 		const availableMargin = calculateAvailableBalance(accountEquity, user.initialMargin + user.orderMargin);
-		if (availableMargin < marginRequired) {
+		if (availableMargin < effectiveMarginRequired) {
 			throw new AppError(`You doesn't have enough margin for the trade.`, 422);
 		}
 	}
