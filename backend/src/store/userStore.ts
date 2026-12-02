@@ -21,8 +21,10 @@ export async function getDetailedUsersState() {
 	detailedUsersState = new Map<User["id"], UserWithPositionsAndOpenOrders>();
 	// make positions
 	for (let user of usersWithPositions) {
+		const { portfolio, ...userFields } = user as typeof user & { portfolio?: { id: string } | null };
 		const detailedUserState: UserWithPositionsAndOpenOrders = {
-			...user,
+			...userFields,
+			portfolioId: portfolio?.id ?? null,
 			maintenanceMargin: 0,
 			initialMargin: 0,
 			orderMargin: 0,
@@ -30,6 +32,7 @@ export async function getDetailedUsersState() {
 			orders: new Map<OrderWithRequiredPrice["id"], OrderWithRequiredPrice>(),
 		};
 		for (let position of user.positions) {
+			if (position.quantity <= 0) continue;
 			detailedUserState.initialMargin += calculateMarginWithoutFee(position.average_price, position.quantity, position.leverage); // initial margin
 			detailedUserState.maintenanceMargin += calculateMaintenanceMargin(position.average_price, position.quantity);
 			detailedUserState.positions.set(position.assetId, position);
@@ -85,12 +88,27 @@ function getMutableUser(userId: User["id"]): UserWithPositionsAndOpenOrders {
 	}
 }
 
-export function createUser(user: userWithoutPassword){
-	detailedUsersState.set(user.id, {...user, maintenanceMargin: 0, initialMargin: 0, orderMargin: 0, orders: new Map<OrderWithRequiredPrice["id"], OrderWithRequiredPrice>, positions: new Map<Asset["id"], Position>()});
+export function createUser(
+	user: userWithoutPassword & { portfolio?: { id: string } | null; portfolioId?: string | null }
+){
+	const { portfolio, ...rest } = user;
+	detailedUsersState.set(user.id, {
+		...rest,
+		portfolioId: user.portfolioId ?? portfolio?.id ?? null,
+		maintenanceMargin: 0,
+		initialMargin: 0,
+		orderMargin: 0,
+		orders: new Map<OrderWithRequiredPrice["id"], OrderWithRequiredPrice>(),
+		positions: new Map<Asset["id"], Position>(),
+	});
+}
+
+function normalizeMargin(value: number): number {
+	return Math.abs(value) < 1e-12 ? 0 : value;
 }
 
 export function adjustOrderMargin(user: UserWithPositionsAndOpenOrders, delta: number) {
-	user.orderMargin += delta;
+	user.orderMargin = normalizeMargin(user.orderMargin + delta);
 }
 
 export function adjustUsdc(user: UserWithPositionsAndOpenOrders, amount: number) {
@@ -132,11 +150,57 @@ export function removePositionFromUser(user: UserWithPositionsAndOpenOrders, ass
 }
 
 export function adjustMaintainanceMargin(user: UserWithPositionsAndOpenOrders, delta: number) {
-	user.maintenanceMargin += delta;
+	user.maintenanceMargin = normalizeMargin(user.maintenanceMargin + delta);
 }
 
 export function adjustInitialMargin(user: UserWithPositionsAndOpenOrders, delta: number) {
-	user.initialMargin += delta;
+	user.initialMargin = normalizeMargin(user.initialMargin + delta);
+}
+
+export function snapshotUsersState(): Map<User["id"], UserWithPositionsAndOpenOrders> {
+	const snapshot = new Map<User["id"], UserWithPositionsAndOpenOrders>();
+	if (!detailedUsersState) return snapshot;
+
+	for (const [userId, user] of detailedUsersState) {
+		const positionsCopy = new Map<Asset["id"], Position>();
+		for (const [assetId, pos] of user.positions) {
+			positionsCopy.set(assetId, {
+				...pos,
+				createdAt: new Date(pos.createdAt),
+				updatedAt: new Date(pos.updatedAt),
+			});
+		}
+
+		const ordersCopy = new Map<OrderWithRequiredPrice["id"], OrderWithRequiredPrice>();
+		for (const [orderId, ord] of user.orders) {
+			ordersCopy.set(orderId, {
+				...ord,
+				createdAt: new Date(ord.createdAt),
+				updatedAt: new Date(ord.updatedAt),
+			});
+		}
+
+		snapshot.set(userId, {
+			...user,
+			positions: positionsCopy,
+			orders: ordersCopy,
+		});
+	}
+
+	return snapshot;
+}
+
+export function restoreUsersState(
+	snapshot: Map<User["id"], UserWithPositionsAndOpenOrders>
+): Map<OrderWithRequiredPrice["id"], OrderWithRequiredPrice> {
+	detailedUsersState = snapshot;
+	const orderLookup = new Map<OrderWithRequiredPrice["id"], OrderWithRequiredPrice>();
+	for (const user of detailedUsersState.values()) {
+		for (const [orderId, ord] of user.orders) {
+			orderLookup.set(orderId, ord);
+		}
+	}
+	return orderLookup;
 }
 
 export function getUserPositions(user: UserWithPositionsAndOpenOrders){

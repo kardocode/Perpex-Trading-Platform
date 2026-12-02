@@ -16,6 +16,7 @@ const mockUsers = new Map<string, UserWithPositionsAndOpenOrders>();
 const mockDbUsers = new Map<string, any>();
 const mockDbPortfolios = new Map<string, any>();
 const mockDbFinancialRecords = new Map<string, Array<any>>();
+const mockDbPositions = new Map<string, any>();
 const mockMarkPrices = new Map<string, number>();
 const mockAssets = [
 	{ id: "asset-btc", symbol: "BTC", name: "bitcoin" },
@@ -25,6 +26,7 @@ const mockAssets = [
 let mockTrades: Array<any> = [];
 let mockDbError: Error | null = null;
 let lastTradeHistoryCall: { userId: string; options?: any } | null = null;
+let lastCloseOrderCall: { userId: string; positionId: string; options?: any; closeOrder: any } | null = null;
 
 function createTestUser(
 	id: string,
@@ -77,6 +79,25 @@ mock.module("../database.js", {
 			if (mockDbError) throw mockDbError;
 			return mockDbUsers.has(userId);
 		},
+		getPositionByIdFromDB: async (positionId: string) => {
+			if (mockDbError) throw mockDbError;
+			return mockDbPositions.get(positionId) ?? null;
+		},
+		getClosedPositionsByUserFromDB: async (userId: string, options?: any) => {
+			if (mockDbError) throw mockDbError;
+			return Array.from(mockDbPositions.values()).filter(
+				(p) =>
+					p.userId === userId &&
+					p.quantity <= 0 &&
+					(!options?.assetId || p.assetId === options.assetId)
+			);
+		},
+		ensurePortfolioInDB: async (user: any) => mockDbPortfolios.get(user.id) ?? null,
+		syncPortfolioInDB: async () => null,
+		createFinancialRecordInDB: async () => null,
+		addPositionToDB: async () => null,
+		updatePositionInDB: async () => null,
+		appendUserBalanceInDB: async () => null,
 		getUserTradeHistoryFromDB: async (userId: string, options?: any) => {
 			if (mockDbError) throw mockDbError;
 			lastTradeHistoryCall = { userId, options };
@@ -105,6 +126,18 @@ mock.module("../store/userStore.js", {
 			if (!user) throw new Error(`user with userId -> ${userId} not found.`);
 			return user;
 		},
+		getAllUsers: () => mockUsers,
+		getPositionOfUser: (user: UserWithPositionsAndOpenOrders, assetId: string) =>
+			user.positions.get(assetId),
+		addPositionToUser: (user: UserWithPositionsAndOpenOrders, pos: any) => {
+			user.positions.set(pos.assetId, pos);
+		},
+		removePositionFromUser: (user: UserWithPositionsAndOpenOrders, assetId: string) => {
+			user.positions.delete(assetId);
+		},
+		adjustInitialMargin: () => {},
+		adjustMaintainanceMargin: () => {},
+		adjustUsdc: () => {},
 	},
 });
 
@@ -135,10 +168,27 @@ mock.module("../store/assetStore.js", {
 	},
 });
 
-const [{ default: portfolioRouter }, { default: errorMiddleWare }] = await Promise.all([
+let portfolioModuleRef: any = null;
+mock.module("../exchangeController.js", {
+	namedExports: {
+		closePortfolioPosition: async (userId: string, positionId: string, options?: any) => {
+			const { closeOrder } = await portfolioModuleRef.validateAndBuildClosePositionOrder(
+				userId,
+				positionId,
+				options
+			);
+			lastCloseOrderCall = { userId, positionId, options, closeOrder };
+			return closeOrder;
+		},
+	},
+});
+
+const [portfolioMod, { default: portfolioRouter }, { default: errorMiddleWare }] = await Promise.all([
+	import("../portfolio.js"),
 	import("../controller/routes/portfolio.js"),
 	import("../controller/middlewares/error.js"),
 ]);
+portfolioModuleRef = portfolioMod;
 
 describe("Portfolio Backend APIs (Issue #2 aligned with Issue #1 PR #8)", () => {
 	let server: Server;
@@ -171,10 +221,12 @@ describe("Portfolio Backend APIs (Issue #2 aligned with Issue #1 PR #8)", () => 
 		mockDbUsers.clear();
 		mockDbPortfolios.clear();
 		mockDbFinancialRecords.clear();
+		mockDbPositions.clear();
 		mockMarkPrices.clear();
 		mockTrades = [];
 		mockDbError = null;
 		lastTradeHistoryCall = null;
+		lastCloseOrderCall = null;
 	});
 
 	describe("Authentication Enforcement", () => {
@@ -578,6 +630,101 @@ describe("Portfolio Backend APIs (Issue #2 aligned with Issue #1 PR #8)", () => 
 			});
 			assert.equal(invalidRes.status, 403);
 			assert.deepEqual(await invalidRes.json(), { message: "symbol is not valid." });
+		});
+
+		it("enforces ownership on single-position lookup, closed-position history, and position closure", async () => {
+			mockMarkPrices.set("asset-btc", 61000);
+			const userAPositions = new Map();
+			userAPositions.set("asset-btc", {
+				id: "pos-a1",
+				userId: "user-a",
+				portfolioId: "pf-a",
+				assetId: "asset-btc",
+				side: Side.BID,
+				average_price: 60000,
+				quantity: 1,
+				leverage: 10,
+				realized_pnl: 0,
+				createdAt: new Date(),
+				updatedAt: new Date(),
+			});
+			const userBPositions = new Map();
+			userBPositions.set("asset-eth", {
+				id: "pos-b1",
+				userId: "user-b",
+				portfolioId: "pf-b",
+				assetId: "asset-eth",
+				side: Side.ASK,
+				average_price: 3000,
+				quantity: 2,
+				leverage: 5,
+				realized_pnl: 0,
+				createdAt: new Date(),
+				updatedAt: new Date(),
+			});
+			mockUsers.set("user-a", createTestUser("user-a", { positions: userAPositions }));
+			mockUsers.set("user-b", createTestUser("user-b", { positions: userBPositions }));
+			mockDbPositions.set("pos-a-closed", {
+				id: "pos-a-closed",
+				userId: "user-a",
+				portfolioId: "pf-a",
+				assetId: "asset-btc",
+				side: Side.BID,
+				average_price: 58000,
+				quantity: 0,
+				leverage: 10,
+				realized_pnl: 400,
+				createdAt: new Date(),
+				updatedAt: new Date(),
+			});
+
+			// Owner can view position & closed history
+			const ownRes = await fetch(`${baseUrl}/api/portfolio/positions/pos-a1`, {
+				headers: { Cookie: makeAuthCookie("user-a") },
+			});
+			assert.equal(ownRes.status, 200);
+			assert.equal((await ownRes.json()).id, "pos-a1");
+
+			const historyRes = await fetch(`${baseUrl}/api/portfolio/positions/history`, {
+				headers: { Cookie: makeAuthCookie("user-a") },
+			});
+			assert.equal(historyRes.status, 200);
+			const closedBody = await historyRes.json();
+			assert.equal(closedBody.length, 1);
+			assert.equal(closedBody[0].id, "pos-a-closed");
+			assert.equal(closedBody[0].realizedPnl, 400);
+
+			// User-a cannot access or close user-b's position
+			const forbiddenGet = await fetch(`${baseUrl}/api/portfolio/positions/pos-b1`, {
+				headers: { Cookie: makeAuthCookie("user-a") },
+			});
+			assert.equal(forbiddenGet.status, 403);
+
+			const forbiddenClose = await fetch(`${baseUrl}/api/portfolio/positions/pos-b1/close`, {
+				method: "POST",
+				headers: {
+					"Content-Type": "application/json",
+					Cookie: makeAuthCookie("user-a"),
+				},
+				body: JSON.stringify({ quantity: 1 }),
+			});
+			assert.equal(forbiddenClose.status, 403);
+			assert.equal(lastCloseOrderCall, null);
+
+			// Owner can close their own position
+			const okClose = await fetch(`${baseUrl}/api/portfolio/positions/pos-a1/close`, {
+				method: "POST",
+				headers: {
+					"Content-Type": "application/json",
+					Cookie: makeAuthCookie("user-a"),
+				},
+				body: JSON.stringify({ quantity: 0.5 }),
+			});
+			assert.equal(okClose.status, 200);
+			const recordedClose = lastCloseOrderCall as { userId: string; positionId: string; options?: any; closeOrder: any } | null;
+			assert.equal(recordedClose?.positionId, "pos-a1");
+			assert.equal(recordedClose?.closeOrder.side, Side.ASK);
+			assert.equal(recordedClose?.closeOrder.quantity, 0.5);
 		});
 	});
 
