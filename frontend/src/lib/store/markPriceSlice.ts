@@ -111,7 +111,8 @@ export const createMarkPriceSlice: StateCreator<Store, [], [], MarkPriceSlice> =
 		const assetId = asset.id;
 		const connectionData = markPriceConnections.get(assetId);
 		if (connectionData) {
-			let { ws, subscriptionCount } = connectionData;
+			const { ws } = connectionData;
+			let { subscriptionCount } = connectionData;
 			if (subscriptionCount === 1) {
 				ws.close();
 				get().removeMarkPrice(asset);

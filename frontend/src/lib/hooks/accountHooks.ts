@@ -45,8 +45,8 @@ export const useAccountEquity = (): Loadable<number> => {
 	const accountMetrics = useStore((state) => state.accountMetrics);
 	const pnl = usePnl();
 	if (!accountMetrics || pnl.status === "loading") return { status: "loading" };
-	const { usdc, unpaidFunding, initialMargin } = accountMetrics;
-	const accountEquity = usdc + pnl.data - unpaidFunding - initialMargin;
+	const { usdc, unpaidFunding } = accountMetrics;
+	const accountEquity = usdc + pnl.data - unpaidFunding;
 	return { status: "ready", data: accountEquity };
 };
 
