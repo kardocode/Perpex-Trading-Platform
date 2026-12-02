@@ -1,121 +1,216 @@
-import { useNavigate } from "react-router-dom";
-import type { PortfolioPosition } from "../../lib/hooks/portfolioHooks";
-import { useUpdateAsset } from "../../lib/hooks/assetHooks";
-import { getQuantityPrecisionFromPrice } from "../../lib/utils/misc";
-import { formatCurrency, formatPercent, formatPnl } from "./portfolioFormatters";
-import "../AccountPanel/AccountPanel.css";
+import type { PortfolioPosition } from "../../../../shared/types.mjs";
+import {
+	formatCurrency,
+	formatPrice,
+	formatQuantity,
+	formatSignedPercent,
+	getPnlTextClass,
+} from "./portfolioFormatters";
 
-function OpenPositionsTable({ positions }: { positions: Array<PortfolioPosition> }) {
-	const updateAsset = useUpdateAsset();
-	const navigate = useNavigate();
+type OpenPositionsTableProps = {
+	positions: PortfolioPosition[];
+	closingPositionId?: string | null;
+	onSelectAsset: (assetId: string) => void;
+	onRequestClose: (position: PortfolioPosition) => void;
+	onNavigateTrade: () => void;
+};
 
-	function openTradeView(position: PortfolioPosition) {
-		updateAsset(position.assetId);
-		navigate("/");
-	}
-
-	if (positions.length === 0) {
-		return (
-			<div className="text-center py-8">
-				<p className="text-white font-medium">No open positions</p>
-				<p className="text-gray-400 text-sm mt-1">Open positions will appear here once you place a trade.</p>
-			</div>
-		);
-	}
-
+export function OpenPositionsTable({
+	positions,
+	closingPositionId = null,
+	onSelectAsset,
+	onRequestClose,
+	onNavigateTrade,
+}: OpenPositionsTableProps) {
 	return (
-		<>
-			<div className="hidden md:block overflow-x-auto">
-				<table className="w-full account-table text-center">
-					<thead className="text-sm">
-						<tr>
-							<th className="text-start">Symbol</th>
-							<th>Long/Short</th>
-							<th>Quantity</th>
-							<th>Entry Price</th>
-							<th>Mark Price</th>
-							<th>Unrealized PnL</th>
-							<th>PnL %</th>
-							<th>Close</th>
-						</tr>
-					</thead>
-					<tbody className="text-white">
-						{positions.map((position) => (
-							<tr key={position.id} className="border-[rgba(145,123,123,0.08)] border-t-[1px] cursor-default hover:bg-background-3">
-								<td onClick={() => openTradeView(position)} className="cursor-pointer text-start">
-									<span
-										className="p-2"
-										style={{
-											borderLeft: position.side === "Long" ? "3px solid var(--price-green)" : "3px solid var(--price-red)",
-										}}
-									>
-										{position.symbol}/USDC
-									</span>
-								</td>
-								<td style={position.side === "Long" ? { color: "var(--price-green)" } : { color: "var(--price-red)" }}>
-									{position.side}
-								</td>
-								<td>{position.quantity.toFixed(getQuantityPrecisionFromPrice(position.entryPrice))}</td>
-								<td>{formatCurrency(position.entryPrice)}</td>
-								<td>{position.markPrice === null ? "—" : formatCurrency(position.markPrice)}</td>
-								<td
-									style={
-										position.unrealizedPnl === null
-											? undefined
-											: { color: position.unrealizedPnl >= 0 ? "var(--price-green)" : "var(--price-red)" }
-									}
-								>
-									{position.unrealizedPnl === null ? "—" : formatPnl(position.unrealizedPnl)}
-								</td>
-								<td>{position.pnlPercentage === null ? "—" : formatPercent(position.pnlPercentage)}</td>
-								<td className="text-gray-500" title="Position closing is not available on main yet — it needs the close-position API from the portfolio backend.">
-									—
-								</td>
-							</tr>
-						))}
-					</tbody>
-				</table>
+		<section
+			aria-labelledby="open-positions-heading"
+			className="bg-background-2 rounded-lg border border-background-4 overflow-hidden"
+		>
+			<div className="px-4 py-3 border-b border-background-4 flex flex-wrap items-center justify-between gap-2">
+				<div className="flex items-center gap-2">
+					<h2 id="open-positions-heading" className="text-base font-semibold text-white">
+						Open Positions
+					</h2>
+					<span className="text-xs px-2 py-0.5 rounded-full bg-background-3 text-gray-300 tabular-nums">
+						{positions.length}
+					</span>
+				</div>
+				<span className="text-xs text-gray-400">
+					Real-time mark pricing and transactional position closing
+				</span>
 			</div>
-			<div className="md:hidden space-y-3">
-				{positions.map((position) => (
-					<div key={position.id} className="bg-background-3 rounded-xl p-4">
-						<div className="flex justify-between items-center">
-							<span onClick={() => openTradeView(position)} className="cursor-pointer text-white font-semibold">
-								{position.symbol}/USDC
-							</span>
-							<span style={position.side === "Long" ? { color: "var(--price-green)" } : { color: "var(--price-red)" }}>
-								{position.side} {position.leverage}x
-							</span>
-						</div>
-						<div className="grid grid-cols-2 gap-x-4 gap-y-2 mt-3 text-sm">
-							<p className="text-gray-400">Quantity</p>
-							<p className="text-white text-right">{position.quantity.toFixed(getQuantityPrecisionFromPrice(position.entryPrice))}</p>
-							<p className="text-gray-400">Entry Price</p>
-							<p className="text-white text-right">{formatCurrency(position.entryPrice)}</p>
-							<p className="text-gray-400">Mark Price</p>
-							<p className="text-white text-right">{position.markPrice === null ? "—" : formatCurrency(position.markPrice)}</p>
-							<p className="text-gray-400">Unrealized PnL</p>
-							<p
-								className="text-right"
-								style={
-									position.unrealizedPnl === null
-										? undefined
-										: { color: position.unrealizedPnl >= 0 ? "var(--price-green)" : "var(--price-red)" }
-								}
-							>
-								{position.unrealizedPnl === null ? "—" : formatPnl(position.unrealizedPnl)}
-							</p>
-							<p className="text-gray-400">PnL %</p>
-							<p className="text-white text-right">{position.pnlPercentage === null ? "—" : formatPercent(position.pnlPercentage)}</p>
-							<p className="text-gray-400">Close</p>
-							<p className="text-gray-500 text-right" title="Position closing is not available on main yet — it needs the close-position API from the portfolio backend.">
-								—
-							</p>
-						</div>
+
+			{positions.length === 0 ? (
+				<div className="py-12 px-4 text-center space-y-3">
+					<p className="text-sm text-gray-300 font-medium">No open positions</p>
+					<p className="text-xs text-gray-500 max-w-md mx-auto">
+						Open a Long or Short perpetual position from the trading terminal to monitor your exposure and PnL here.
+					</p>
+					<button
+						type="button"
+						onClick={onNavigateTrade}
+						className="inline-flex items-center px-4 py-2 rounded-md text-xs font-medium bg-background-blue text-text-blue hover:opacity-90 cursor-pointer"
+					>
+						Go to Trading Terminal
+					</button>
+				</div>
+			) : (
+				<>
+					<div className="hidden md:block overflow-x-auto">
+						<table className="w-full text-sm text-left">
+							<thead className="text-xs uppercase text-gray-400 bg-background-1/60 border-b border-background-4">
+								<tr>
+									<th className="py-3 px-4">Symbol</th>
+									<th className="py-3 px-4">Side</th>
+									<th className="py-3 px-4 text-right">Quantity</th>
+									<th className="py-3 px-4 text-right">Entry Price</th>
+									<th className="py-3 px-4 text-right">Mark Price</th>
+									<th className="py-3 px-4 text-right">Unrealized PnL</th>
+									<th className="py-3 px-4 text-right">PnL %</th>
+									<th className="py-3 px-4 text-right">Action</th>
+								</tr>
+							</thead>
+							<tbody className="divide-y divide-background-4 text-gray-200">
+								{positions.map((pos) => {
+									const isClosing = closingPositionId === pos.id;
+									return (
+										<tr key={pos.id} className="hover:bg-background-3/70 transition-colors">
+											<td className="py-3 px-4 whitespace-nowrap">
+												<button
+													type="button"
+													onClick={() => onSelectAsset(pos.assetId)}
+													className="text-left font-medium text-white hover:text-text-blue cursor-pointer pl-2.5"
+													style={{
+														borderLeft:
+															pos.side === "LONG"
+																? "3px solid var(--price-green)"
+																: "3px solid var(--price-red)",
+													}}
+													title="Open in trading terminal"
+												>
+													{pos.symbol}/USDC
+												</button>
+											</td>
+											<td className="py-3 px-4 whitespace-nowrap">
+												<span
+													className={`inline-flex items-center gap-1.5 text-xs font-semibold px-2 py-0.5 rounded ${
+														pos.side === "LONG"
+															? "bg-background-green text-text-green"
+															: "bg-background-red text-price-red"
+													}`}
+												>
+													{pos.side}
+													<span className="text-gray-300 font-normal">{pos.leverage}x</span>
+												</span>
+											</td>
+											<td className="py-3 px-4 text-right tabular-nums whitespace-nowrap">
+												<div>{formatQuantity(pos.quantity, pos.entryPrice)}</div>
+												<div className="text-xs text-gray-500">
+													Margin: {formatCurrency(pos.initialMargin)}
+												</div>
+											</td>
+											<td className="py-3 px-4 text-right tabular-nums whitespace-nowrap">
+												{formatPrice(pos.entryPrice)}
+											</td>
+											<td className="py-3 px-4 text-right tabular-nums whitespace-nowrap">
+												{formatPrice(pos.markPrice)}
+											</td>
+											<td
+												className={`py-3 px-4 text-right font-medium tabular-nums whitespace-nowrap ${getPnlTextClass(
+													pos.unrealizedPnl
+												)}`}
+											>
+												{formatCurrency(pos.unrealizedPnl, { signed: true })}
+											</td>
+											<td
+												className={`py-3 px-4 text-right font-medium tabular-nums whitespace-nowrap ${getPnlTextClass(
+													pos.pnlPercentage
+												)}`}
+											>
+												{formatSignedPercent(pos.pnlPercentage)}
+											</td>
+											<td className="py-3 px-4 text-right whitespace-nowrap">
+												<button
+													type="button"
+													disabled={isClosing}
+													onClick={() => onRequestClose(pos)}
+													className="px-3 py-1.5 rounded text-xs font-medium bg-background-red text-price-red hover:opacity-90 cursor-pointer disabled:opacity-50"
+												>
+													{isClosing ? "Closing..." : "Close"}
+												</button>
+											</td>
+										</tr>
+									);
+								})}
+							</tbody>
+						</table>
 					</div>
-				))}
-			</div>
-		</>
+
+					<div className="md:hidden divide-y divide-background-4">
+						{positions.map((pos) => {
+							const isClosing = closingPositionId === pos.id;
+							return (
+								<div key={pos.id} className="p-4 space-y-3">
+									<div className="flex items-center justify-between gap-2">
+										<div className="flex items-center gap-2">
+											<button
+												type="button"
+												onClick={() => onSelectAsset(pos.assetId)}
+												className="font-semibold text-white hover:text-text-blue cursor-pointer"
+											>
+												{pos.symbol}/USDC
+											</button>
+											<span
+												className={`text-xs font-semibold px-2 py-0.5 rounded ${
+													pos.side === "LONG"
+														? "bg-background-green text-text-green"
+														: "bg-background-red text-price-red"
+												}`}
+											>
+												{pos.side} {pos.leverage}x
+											</span>
+										</div>
+										<button
+											type="button"
+											disabled={isClosing}
+											onClick={() => onRequestClose(pos)}
+											className="px-3 py-1 rounded text-xs font-medium bg-background-red text-price-red cursor-pointer disabled:opacity-50"
+										>
+											{isClosing ? "Closing..." : "Close"}
+										</button>
+									</div>
+
+									<div className="grid grid-cols-2 gap-2 text-xs">
+										<div>
+											<span className="text-gray-400">Quantity: </span>
+											<span className="text-white tabular-nums">
+												{formatQuantity(pos.quantity, pos.entryPrice)}
+											</span>
+										</div>
+										<div className="text-right">
+											<span className="text-gray-400">Unrealized PnL: </span>
+											<span className={`font-medium tabular-nums ${getPnlTextClass(pos.unrealizedPnl)}`}>
+												{formatCurrency(pos.unrealizedPnl, { signed: true })} (
+												{formatSignedPercent(pos.pnlPercentage)})
+											</span>
+										</div>
+										<div>
+											<span className="text-gray-400">Entry: </span>
+											<span className="text-gray-200 tabular-nums">{formatPrice(pos.entryPrice)}</span>
+										</div>
+										<div className="text-right">
+											<span className="text-gray-400">Mark: </span>
+											<span className="text-gray-200 tabular-nums">{formatPrice(pos.markPrice)}</span>
+										</div>
+									</div>
+								</div>
+							);
+						})}
+					</div>
+				</>
+			)}
+		</section>
 	);
 }
 

@@ -1,24 +1,70 @@
-import { useNavigate } from "react-router-dom";
-import type { PortfolioTrade } from "../../lib/hooks/portfolioHooks";
-import { useUpdateAsset } from "../../lib/hooks/assetHooks";
-import { getQuantityPrecisionFromPrice } from "../../lib/utils/misc";
-import { formatCurrency, formatTimeAgo } from "./portfolioFormatters";
-import "../AccountPanel/AccountPanel.css";
+import { useState } from "react";
+import type {
+	PortfolioPosition,
+	PortfolioTradeHistoryItem,
+} from "../../../../shared/types.mjs";
+import Switch from "../Switch";
+import {
+	formatCurrency,
+	formatPrice,
+	formatQuantity,
+	formatTimestamp,
+	getPnlTextClass,
+} from "./portfolioFormatters";
 
-function TradeHistorySection({ trades }: { trades: Array<PortfolioTrade> }) {
-	const updateAsset = useUpdateAsset();
-	const navigate = useNavigate();
+type TradeHistorySectionProps = {
+	history: PortfolioTradeHistoryItem[];
+	closedPositions: PortfolioPosition[];
+};
 
-	function openTradeView(trade: PortfolioTrade) {
-		updateAsset(trade.assetId);
-		navigate("/");
-	}
+const TAB_CHOICES = ["Trade History", "Closed Positions"];
 
-	if (trades.length === 0) {
+export function TradeHistorySection({
+	history,
+	closedPositions,
+}: TradeHistorySectionProps) {
+	const [activeTab, setActiveTab] = useState<string>("Trade History");
+
+	return (
+		<section
+			aria-labelledby="portfolio-history-heading"
+			className="bg-background-2 rounded-lg border border-background-4 overflow-hidden"
+		>
+			<div className="px-4 py-3 border-b border-background-4 flex flex-wrap items-center justify-between gap-3">
+				<div className="flex flex-wrap items-center gap-3">
+					<h2 id="portfolio-history-heading" className="text-base font-semibold text-white">
+						Execution & Position History
+					</h2>
+					<Switch
+						choiceArray={TAB_CHOICES}
+						choice={activeTab}
+						setChoice={setActiveTab}
+					/>
+				</div>
+				<span className="text-xs text-gray-400 tabular-nums">
+					{activeTab === "Trade History"
+						? `${history.length} trade${history.length === 1 ? "" : "s"}`
+						: `${closedPositions.length} closed position${closedPositions.length === 1 ? "" : "s"}`}
+				</span>
+			</div>
+
+			{activeTab === "Trade History" ? (
+				<TradeHistoryTable history={history} />
+			) : (
+				<ClosedPositionsTable closedPositions={closedPositions} />
+			)}
+		</section>
+	);
+}
+
+function TradeHistoryTable({ history }: { history: PortfolioTradeHistoryItem[] }) {
+	if (history.length === 0) {
 		return (
-			<div className="text-center py-8">
-				<p className="text-white font-medium">No trade history yet</p>
-				<p className="text-gray-400 text-sm mt-1">Filled orders will appear here.</p>
+			<div className="py-10 px-4 text-center space-y-2">
+				<p className="text-sm text-gray-300 font-medium">No executed trades yet</p>
+				<p className="text-xs text-gray-500">
+					Filled buy and sell orders will appear here with execution price, fees, and realized PnL.
+				</p>
 			</div>
 		);
 	}
@@ -26,66 +72,213 @@ function TradeHistorySection({ trades }: { trades: Array<PortfolioTrade> }) {
 	return (
 		<>
 			<div className="hidden md:block overflow-x-auto">
-				<table className="w-full account-table text-center">
-					<thead className="text-sm">
+				<table className="w-full text-sm text-left">
+					<thead className="text-xs uppercase text-gray-400 bg-background-1/60 border-b border-background-4">
 						<tr>
-							<th className="text-start">Symbol</th>
-							<th>Side</th>
-							<th>Execution Price</th>
-							<th>Quantity</th>
-							<th>Fees</th>
-							<th>Realized PnL</th>
-							<th>Timestamp</th>
+							<th className="py-3 px-4">Symbol</th>
+							<th className="py-3 px-4">Side</th>
+							<th className="py-3 px-4 text-right">Execution Price</th>
+							<th className="py-3 px-4 text-right">Quantity</th>
+							<th className="py-3 px-4 text-right">Fees</th>
+							<th className="py-3 px-4 text-right">Realized PnL</th>
+							<th className="py-3 px-4 text-right">Timestamp</th>
 						</tr>
 					</thead>
-					<tbody className="text-white">
-						{trades.map((trade) => (
-							<tr key={trade.id} className="border-[rgba(145,123,123,0.08)] border-t-[1px] cursor-default hover:bg-background-3">
-								<td onClick={() => openTradeView(trade)} className="cursor-pointer text-start">
+					<tbody className="divide-y divide-background-4 text-gray-200">
+						{history.map((item) => (
+							<tr key={item.id} className="hover:bg-background-3/70 transition-colors">
+								<td className="py-3 px-4 font-medium text-white whitespace-nowrap">
+									{item.symbol}/USDC
+								</td>
+								<td className="py-3 px-4 whitespace-nowrap">
 									<span
-										className="p-2"
-										style={{
-											borderLeft: trade.side === "Long" ? "3px solid var(--price-green)" : "3px solid var(--price-red)",
-										}}
+										className={`text-xs font-semibold px-2 py-0.5 rounded ${
+											item.side === "BUY"
+												? "bg-background-green text-text-green"
+												: "bg-background-red text-price-red"
+										}`}
 									>
-										{trade.symbol}/USDC
+										{item.side}
 									</span>
 								</td>
-								<td style={trade.side === "Long" ? { color: "var(--price-green)" } : { color: "var(--price-red)" }}>
-									{trade.side}
+								<td className="py-3 px-4 text-right tabular-nums whitespace-nowrap">
+									{formatPrice(item.executionPrice)}
 								</td>
-								<td>{formatCurrency(trade.executionPrice)}</td>
-								<td>{trade.quantity.toFixed(getQuantityPrecisionFromPrice(trade.executionPrice))}</td>
-								<td className="text-gray-500">—</td>
-								<td className="text-gray-500">—</td>
-								<td>{formatTimeAgo(trade.timestamp)}</td>
+								<td className="py-3 px-4 text-right tabular-nums whitespace-nowrap">
+									{formatQuantity(item.quantity, item.executionPrice)}
+								</td>
+								<td className="py-3 px-4 text-right tabular-nums text-gray-300 whitespace-nowrap">
+									{formatCurrency(item.fees)}
+								</td>
+								<td
+									className={`py-3 px-4 text-right font-medium tabular-nums whitespace-nowrap ${getPnlTextClass(
+										item.realizedPnl
+									)}`}
+								>
+									{item.realizedPnl !== null
+										? formatCurrency(item.realizedPnl, { signed: true })
+										: "—"}
+								</td>
+								<td className="py-3 px-4 text-right text-xs text-gray-400 whitespace-nowrap">
+									{formatTimestamp(item.timestamp)}
+								</td>
 							</tr>
 						))}
 					</tbody>
 				</table>
 			</div>
-			<div className="md:hidden space-y-3">
-				{trades.map((trade) => (
-					<div key={trade.id} className="bg-background-3 rounded-xl p-4">
-						<div className="flex justify-between items-center">
-							<span onClick={() => openTradeView(trade)} className="cursor-pointer text-white font-semibold">
-								{trade.symbol}/USDC
-							</span>
-							<span style={trade.side === "Long" ? { color: "var(--price-green)" } : { color: "var(--price-red)" }}>
-								{trade.side}
-							</span>
+
+			<div className="md:hidden divide-y divide-background-4">
+				{history.map((item) => (
+					<div key={item.id} className="p-4 space-y-2 text-xs">
+						<div className="flex items-center justify-between">
+							<div className="flex items-center gap-2">
+								<span className="font-semibold text-white">{item.symbol}/USDC</span>
+								<span
+									className={`font-semibold px-2 py-0.5 rounded ${
+										item.side === "BUY"
+											? "bg-background-green text-text-green"
+											: "bg-background-red text-price-red"
+									}`}
+								>
+									{item.side}
+								</span>
+							</div>
+							<span className="text-gray-400">{formatTimestamp(item.timestamp)}</span>
 						</div>
-						<div className="grid grid-cols-2 gap-x-4 gap-y-2 mt-3 text-sm">
-							<p className="text-gray-400">Execution Price</p>
-							<p className="text-white text-right">{formatCurrency(trade.executionPrice)}</p>
-							<p className="text-gray-400">Quantity</p>
-							<p className="text-white text-right">{trade.quantity.toFixed(getQuantityPrecisionFromPrice(trade.executionPrice))}</p>
-							<p className="text-gray-400">Fees</p>
-							<p className="text-gray-500 text-right">—</p>
-							<p className="text-gray-400">Realized PnL</p>
-							<p className="text-gray-500 text-right">—</p>
-							<p className="text-gray-400">Timestamp</p>
-							<p className="text-white text-right">{formatTimeAgo(trade.timestamp)}</p>
+						<div className="grid grid-cols-2 gap-1.5">
+							<div>
+								<span className="text-gray-400">Price: </span>
+								<span className="text-white tabular-nums">{formatPrice(item.executionPrice)}</span>
+							</div>
+							<div className="text-right">
+								<span className="text-gray-400">Qty: </span>
+								<span className="text-white tabular-nums">
+									{formatQuantity(item.quantity, item.executionPrice)}
+								</span>
+							</div>
+							<div>
+								<span className="text-gray-400">Fees: </span>
+								<span className="text-gray-300 tabular-nums">{formatCurrency(item.fees)}</span>
+							</div>
+							<div className="text-right">
+								<span className="text-gray-400">Realized PnL: </span>
+								<span className={`font-medium tabular-nums ${getPnlTextClass(item.realizedPnl)}`}>
+									{item.realizedPnl !== null
+										? formatCurrency(item.realizedPnl, { signed: true })
+										: "—"}
+								</span>
+							</div>
+						</div>
+					</div>
+				))}
+			</div>
+		</>
+	);
+}
+
+function ClosedPositionsTable({
+	closedPositions,
+}: {
+	closedPositions: PortfolioPosition[];
+}) {
+	if (closedPositions.length === 0) {
+		return (
+			<div className="py-10 px-4 text-center space-y-2">
+				<p className="text-sm text-gray-300 font-medium">No closed positions recorded yet</p>
+				<p className="text-xs text-gray-500">
+					Closed, flipped, or liquidated positions appear here automatically with realized PnL.
+				</p>
+			</div>
+		);
+	}
+
+	return (
+		<>
+			<div className="hidden md:block overflow-x-auto">
+				<table className="w-full text-sm text-left">
+					<thead className="text-xs uppercase text-gray-400 bg-background-1/60 border-b border-background-4">
+						<tr>
+							<th className="py-3 px-4">Symbol</th>
+							<th className="py-3 px-4">Side</th>
+							<th className="py-3 px-4 text-right">Avg Entry Price</th>
+							<th className="py-3 px-4 text-right">Mark Price</th>
+							<th className="py-3 px-4 text-right">Realized PnL</th>
+							<th className="py-3 px-4 text-right">Opened</th>
+							<th className="py-3 px-4 text-right">Closed At</th>
+						</tr>
+					</thead>
+					<tbody className="divide-y divide-background-4 text-gray-200">
+						{closedPositions.map((cp) => (
+							<tr key={cp.id} className="hover:bg-background-3/70 transition-colors">
+								<td className="py-3 px-4 font-medium text-white whitespace-nowrap">
+									{cp.symbol}/USDC
+								</td>
+								<td className="py-3 px-4 whitespace-nowrap">
+									<span
+										className={`text-xs font-semibold px-2 py-0.5 rounded ${
+											cp.side === "LONG"
+												? "bg-background-green text-text-green"
+												: "bg-background-red text-price-red"
+										}`}
+									>
+										{cp.side} {cp.leverage}x
+									</span>
+								</td>
+								<td className="py-3 px-4 text-right tabular-nums whitespace-nowrap">
+									{formatPrice(cp.entryPrice)}
+								</td>
+								<td className="py-3 px-4 text-right tabular-nums whitespace-nowrap">
+									{formatPrice(cp.markPrice)}
+								</td>
+								<td
+									className={`py-3 px-4 text-right font-medium tabular-nums whitespace-nowrap ${getPnlTextClass(
+										cp.realizedPnl
+									)}`}
+								>
+									{formatCurrency(cp.realizedPnl, { signed: true })}
+								</td>
+								<td className="py-3 px-4 text-right text-xs text-gray-400 whitespace-nowrap">
+									{formatTimestamp(cp.createdAt)}
+								</td>
+								<td className="py-3 px-4 text-right text-xs text-gray-400 whitespace-nowrap">
+									{formatTimestamp(cp.updatedAt)}
+								</td>
+							</tr>
+						))}
+					</tbody>
+				</table>
+			</div>
+
+			<div className="md:hidden divide-y divide-background-4">
+				{closedPositions.map((cp) => (
+					<div key={cp.id} className="p-4 space-y-2 text-xs">
+						<div className="flex items-center justify-between gap-2">
+							<div className="flex items-center gap-2">
+								<span className="font-semibold text-white">{cp.symbol}/USDC</span>
+								<span
+									className={`font-semibold px-2 py-0.5 rounded ${
+										cp.side === "LONG"
+											? "bg-background-green text-text-green"
+											: "bg-background-red text-price-red"
+									}`}
+								>
+									{cp.side} {cp.leverage}x
+								</span>
+							</div>
+							<span className="text-gray-400">{formatTimestamp(cp.updatedAt)}</span>
+						</div>
+						<div className="grid grid-cols-2 gap-1.5">
+							<div>
+								<span className="text-gray-400">Entry: </span>
+								<span className="text-white tabular-nums">{formatPrice(cp.entryPrice)}</span>
+							</div>
+							<div className="text-right">
+								<span className="text-gray-400">Realized PnL: </span>
+								<span className={`font-medium tabular-nums ${getPnlTextClass(cp.realizedPnl)}`}>
+									{formatCurrency(cp.realizedPnl, { signed: true })}
+								</span>
+							</div>
 						</div>
 					</div>
 				))}
