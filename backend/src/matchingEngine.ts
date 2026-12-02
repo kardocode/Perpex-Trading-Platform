@@ -1,4 +1,4 @@
-import { Asset, Order, Order_Status, Side, Trade, User } from "./generated/prisma/client.js";
+import { Asset, Order, Order_Status, Order_Type, Side, Trade, User } from "./generated/prisma/client.js";
 import { calculateMarginAndCheckLiquidity } from "./marginRequirement.js";
 import { AppError } from "../../shared/error.mjs";
 import config from "../../shared/config.mjs";
@@ -6,6 +6,8 @@ import { calculateMarginWithFee, calculateUserPnl } from "./utils.js";
 import {
 	calculateAccountEquity,
 	calculateAvailableBalance,
+	calculatePositionInitialMargin,
+	calculatePositionRealizedPnl,
 } from "./services/portfolioCalculationService.js";
 import {
 	QUANTITY_EPSILON,
@@ -81,6 +83,7 @@ function createOrder(order: OrderWithRequiredPrice, average_filled_price: number
 	const orderSnapshot = { ...order };
 	queueOrderAction((tx) => addOrderToDB(orderSnapshot, tx));
 	addOrderDiffResponse(order);
+	return orderSnapshot;
 }
 
 // please remember this order object has come from the user and not from the main order object.
@@ -175,12 +178,21 @@ function makeTrade(price: number, quantity: number, assetId: string, buyerId: Us
 	return trade;
 }
 
-function closeLiquidatedPosition(userId: User["id"], assetId: Asset["id"]) {
+function closeLiquidatedPosition(userId: User["id"], assetId: Asset["id"], exitPrice: number = 0) {
 	const user = getUser(userId);
 	const position = getPositionOfUser(user, assetId);
 	if (!position) return;
 
 	touchUserPortfolioDelta(user);
+	if (exitPrice > 0 && position.quantity > 0) {
+		const { grossPnl } = calculatePositionRealizedPnl(
+			position.side,
+			position.quantity,
+			position.average_price,
+			exitPrice
+		);
+		position.realized_pnl += grossPnl;
+	}
 	position.quantity = 0;
 	position.updatedAt = new Date(Date.now());
 
@@ -234,15 +246,41 @@ function settleMatchedTradeLeg(
 	);
 }
 
-export function matchingEngine(order: Order, isLiquidation: Boolean = false) {
+export function matchingEngine(order: Order, isLiquidation: Boolean = false): Order | undefined {
 	const user = getUser(order.userId);
-	// this is checking if enough liquidity is present to process the order..else throw an error.
-	const marginRequired = calculateMarginAndCheckLiquidity(order);
+	let reducibleQty = 0;
+	let releasedMargin = 0;
 
 	if (!isLiquidation) {
+		const existingPosition = getPositionOfUser(user, order.assetId);
+		if (existingPosition && existingPosition.side !== order.side) {
+			let openOppositeOrdersQty = 0;
+			if (order.type !== Order_Type.MARKET) {
+				for (const openOrder of user.orders.values()) {
+					if (openOrder.assetId === order.assetId && openOrder.side === order.side) {
+						openOppositeOrdersQty += Math.max(0, openOrder.quantity - openOrder.filled_quantity);
+					}
+				}
+			}
+			reducibleQty = Math.max(0, existingPosition.quantity - openOppositeOrdersQty);
+			const closingQty = Math.min(order.quantity, reducibleQty);
+			if (closingQty > QUANTITY_EPSILON) {
+				releasedMargin = calculatePositionInitialMargin(
+					existingPosition.average_price,
+					closingQty,
+					existingPosition.leverage
+				);
+			}
+		}
+	}
+
+	// this is checking if enough liquidity is present to process the order..else throw an error.
+	const marginRequired = calculateMarginAndCheckLiquidity(order, reducibleQty, Boolean(isLiquidation));
+
+	if (!isLiquidation && marginRequired > 0) {
 		const accountEquity = calculateAccountEquity(user.usdc, calculateUserPnl(user), user.funding_unpaid);
 		const availableMargin = calculateAvailableBalance(accountEquity, user.initialMargin + user.orderMargin);
-		if (availableMargin < marginRequired) {
+		if (availableMargin + releasedMargin < marginRequired) {
 			throw new AppError(`You doesn't have enough margin for the trade.`, 422);
 		}
 	}
@@ -295,11 +333,20 @@ export function matchingEngine(order: Order, isLiquidation: Boolean = false) {
 	}
 
 	const average_filled_price = filledQuantity > 0 ? currentPositionSize / filledQuantity : 0;
-	if (isLiquidation && filledQuantity > 0) {
-		closeLiquidatedPosition(user.id, order.assetId);
+	if (isLiquidation) {
+		closeLiquidatedPosition(user.id, order.assetId, average_filled_price);
+		if (filledQuantity > 0) {
+			return createOrder(
+				{ ...order, price: orderPrice, quantity: filledQuantity },
+				average_filled_price,
+				filledQuantity
+			);
+		}
+		return undefined;
 	}
 
 	if (filledQuantity > 0 || remainingQuantity > 0) {
-		createOrder({ ...order, price: orderPrice }, average_filled_price, filledQuantity);
+		return createOrder({ ...order, price: orderPrice }, average_filled_price, filledQuantity);
 	}
+	return undefined;
 }

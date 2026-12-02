@@ -51,6 +51,9 @@ function calculatePremiumIndex(assetId: Asset["id"]) {
     const bidOrders = orderbook.bidOrderbook.orders;
 
     const markPrice = getMarkPrice(assetId);
+    if (!Number.isFinite(markPrice) || markPrice <= 0) {
+        return 0;
+    }
 
     const impactBidPrice = calculateImpactPrice(bidOrders) ?? markPrice;
     const impactAskPrice = calculateImpactPrice(askOrders) ?? markPrice;
@@ -78,105 +81,115 @@ export function initializeFundingMechanism(){
         }
     })
 
+    let isRunning = false;
+
     cron.schedule("0 * * * * *", async ()=>{
-        const currentTimestampInSeconds = Math.floor(new Date().getTime()/1000);
+        if (isRunning) return;
+        isRunning = true;
+        try {
+            const currentTimestampInSeconds = Math.floor(new Date().getTime()/1000);
 
-        const secondsSinceLastFunding = (currentTimestampInSeconds%fundingInterval);
-        const curWeight = secondsSinceLastFunding + 1;
+            const secondsSinceLastFunding = (currentTimestampInSeconds%fundingInterval);
+            const curWeight = secondsSinceLastFunding + 1;
 
-        for(let i=0;i<assets.length;i++){
+            for(let i=0;i<assets.length;i++){
 
-            if(secondsSinceLastFunding===0){
-                // refresh fundingInfo
-                fundingInfo[i] = {averagePremuimIndex: 0, totalWeights: 0, fundingRate: interestRate};
+                if(secondsSinceLastFunding===0){
+                    // refresh fundingInfo
+                    fundingInfo[i] = {averagePremuimIndex: 0, totalWeights: 0, fundingRate: interestRate};
+                }
+
+                const asset = assets[i];
+
+                let {averagePremuimIndex, totalWeights} = fundingInfo[i];
+
+                const curPremiumIndex = calculatePremiumIndex(asset.id);
+                averagePremuimIndex = (averagePremuimIndex*totalWeights + curPremiumIndex*curWeight)/(totalWeights+curWeight);
+                const curFundingRate = averagePremuimIndex + clamp(interestRate - averagePremuimIndex, -0.05, 0.05);
+
+                totalWeights+=curWeight;
+
+                fundingInfo[i] = {averagePremuimIndex, totalWeights, fundingRate: curFundingRate};
+
+                // ws response will be sent from here.
+                respondToFundingRateSubscribers(curFundingRate, assets[i].id);
             }
 
-            const asset = assets[i];
+            if(secondsSinceLastFunding === fundingInterval-1){
 
-            let {averagePremuimIndex, totalWeights} = fundingInfo[i];
+                await runExchangeOperation(()=>{
+                    for(let i=0;i<assets.length;i++){
 
-            const curPremiumIndex = calculatePremiumIndex(asset.id);
-            averagePremuimIndex = (averagePremuimIndex*totalWeights + curPremiumIndex*curWeight)/(totalWeights+curWeight);
-            const curFundingRate = averagePremuimIndex + clamp(interestRate - averagePremuimIndex, -0.05, 0.05);
+                        const asset = assets[i];
+                        const fundingRate = fundingInfo[i].fundingRate;
 
-            totalWeights+=curWeight;
+                        for(const [userId, user] of getAllUsers()){
 
-            fundingInfo[i] = {averagePremuimIndex, totalWeights, fundingRate: curFundingRate};
+                            const position = user.positions.get(asset.id);
+                            if(position){
+                                const initialBalance = user.usdc;
+                                const initialTotalDeposited = user.total_deposit;
+                                touchUserPortfolioDelta(user, initialBalance, initialTotalDeposited);
 
-            // ws response will be sent from here.
-            respondToFundingRateSubscribers(curFundingRate, assets[i].id);
-        }
+                                let cashDelta = 0;
+                                let fundingPaid = 0;
+                                const fundingAmount = position.average_price*position.quantity*Math.abs(fundingRate);
 
-        if(secondsSinceLastFunding === fundingInterval-1){
-
-            await runExchangeOperation(()=>{
-                for(let i=0;i<assets.length;i++){
-
-                    const asset = assets[i];
-                    const fundingRate = fundingInfo[i].fundingRate;
-
-                    for(const [userId, user] of getAllUsers()){
-
-                        const position = user.positions.get(asset.id);
-                        if(position){
-                            const initialBalance = user.usdc;
-                            const initialTotalDeposited = user.total_deposit;
-                            touchUserPortfolioDelta(user, initialBalance, initialTotalDeposited);
-
-                            let cashDelta = 0;
-                            let fundingPaid = 0;
-                            const fundingAmount = position.average_price*position.quantity*Math.abs(fundingRate);
-
-                            if(((fundingRate<0) && (position.side==="BID")) || ((fundingRate>=0) && (position.side==="ASK"))){ // will recieve usdc
-                                user.usdc += fundingAmount;
-                                cashDelta = fundingAmount;
-                            } else { // will pay usdc
-                                if(user.usdc>=fundingAmount){
-                                    user.usdc-=fundingAmount;
-                                    cashDelta = -fundingAmount;
-                                    fundingPaid = fundingAmount;
-                                } else {
-                                    cashDelta = -user.usdc;
-                                    fundingPaid = user.usdc;
-                                    user.funding_unpaid += fundingAmount - user.usdc;
-                                    user.usdc = 0;
+                                if(((fundingRate<0) && (position.side==="BID")) || ((fundingRate>=0) && (position.side==="ASK"))){ // will recieve usdc
+                                    user.usdc += fundingAmount;
+                                    cashDelta = fundingAmount;
+                                } else { // will pay usdc
+                                    if(user.usdc>=fundingAmount){
+                                        user.usdc-=fundingAmount;
+                                        cashDelta = -fundingAmount;
+                                        fundingPaid = fundingAmount;
+                                    } else {
+                                        cashDelta = -user.usdc;
+                                        fundingPaid = user.usdc;
+                                        user.funding_unpaid += fundingAmount - user.usdc;
+                                        user.usdc = 0;
+                                    }
                                 }
-                            }
 
-                            if (cashDelta !== 0) {
-                                recordPortfolioDelta(
-                                    user,
-                                    {
-                                        realizedPnlDelta: cashDelta,
-                                        fundingPaidDelta: fundingPaid,
-                                    },
-                                    { initialBalance, initialTotalDeposited }
-                                );
-                                queueFinancialRecordAction(
-                                    buildFinancialRecordAction(
+                                if (cashDelta !== 0) {
+                                    recordPortfolioDelta(
+                                        user,
                                         {
-                                            userId,
-                                            portfolioId: user.portfolioId ?? null,
-                                            assetId: asset.id,
-                                            positionId: position.id,
-                                            type: Financial_Record_Type.FUNDING,
-                                            amount: cashDelta,
-                                            balance_after: user.usdc,
-                                            description: `Funding settlement for ${asset.symbol}`,
-                                            initialAccountBalance: initialBalance,
-                                            initialTotalDeposited,
+                                            realizedPnlDelta: cashDelta,
+                                            fundingPaidDelta: fundingPaid,
                                         },
-                                        user
-                                    )
-                                );
+                                        { initialBalance, initialTotalDeposited }
+                                    );
+                                    queueFinancialRecordAction(
+                                        buildFinancialRecordAction(
+                                            {
+                                                userId,
+                                                portfolioId: user.portfolioId ?? null,
+                                                assetId: asset.id,
+                                                positionId: position.id,
+                                                type: Financial_Record_Type.FUNDING,
+                                                amount: cashDelta,
+                                                balance_after: user.usdc,
+                                                description: `Funding settlement for ${asset.symbol}`,
+                                                initialAccountBalance: initialBalance,
+                                                initialTotalDeposited,
+                                            },
+                                            user
+                                        )
+                                    );
+                                }
+                                const userSnapshot = { ...user };
+                                queueUserAction((tx) => updateUserAfterFunding(userSnapshot, tx));
+                                addAccountMetricResponse(user);
                             }
-                            const userSnapshot = { ...user };
-                            queueUserAction((tx) => updateUserAfterFunding(userSnapshot, tx));
-                            addAccountMetricResponse(user);
                         }
                     }
-                }
-            })
+                })
+            }
+        } catch (err) {
+            console.error("Funding job error:", err);
+        } finally {
+            isRunning = false;
         }
 
     });

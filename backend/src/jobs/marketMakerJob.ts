@@ -8,51 +8,74 @@ import { PlaceOrder } from "../../../shared/types.mjs";
 const marketMakerId = configData.market_maker_id;
 const marketMakerInterval = configData.market_maker_refresh_interval_ms;
 
-export function initializeMarketMaker(){
-    const user = getUser(marketMakerId);
-    const offsetMultiplier = [0.002, 0.005, 0.0075, 0.01];
-    const capitalSizes = [200000, 500000, 750000, 1000000];
-    const assets = getAllAssets();
-    setInterval(async ()=>{
+export function initializeMarketMaker() {
+	const user = getUser(marketMakerId);
+	const offsetMultiplier = [0.002, 0.005, 0.0075, 0.01];
+	const capitalSizes = [200000, 500000, 750000, 1000000];
+	const assets = getAllAssets();
+	let isRunning = false;
 
-        const orderIdList = Array.from(user.orders.keys());
-        for(const orderId of orderIdList){
-            await executeOrderCancellation(marketMakerId, orderId);
-        }
+	setInterval(async () => {
+		if (isRunning) return;
+		isRunning = true;
 
-        for(const asset of assets){
-            const markPrice = getMarkPrice(asset.id);    
+		try {
+			const orderIdList = Array.from(user.orders.keys());
+			for (const orderId of orderIdList) {
+				if (!user.orders.has(orderId)) continue;
+				try {
+					await executeOrderCancellation(marketMakerId, orderId);
+				} catch (err) {
+					console.error(`Market maker cancel failed for order ${orderId}:`, err);
+				}
+			}
 
-            for(let i=0;i<offsetMultiplier.length;i++){
-                const offset = offsetMultiplier[i];
-                const capSize = capitalSizes[i];
+			for (const asset of assets) {
+				const markPrice = getMarkPrice(asset.id);
+				if (!Number.isFinite(markPrice) || markPrice <= 0) continue;
 
-                const quantity = Math.ceil(capSize/markPrice);
-                const bidPrice = markPrice*(1-offset);
-                const askPrice = markPrice*(1+offset);
+				for (let i = 0; i < offsetMultiplier.length; i++) {
+					const offset = offsetMultiplier[i];
+					const capSize = capitalSizes[i];
 
-                const bidOrder: PlaceOrder = {
-                    type: "LIMIT",
-                    side: "BID",
-                    assetId: asset.id,
-                    price: bidPrice,
-                    quantity,
-                    leverage: 1,
-                }
+					const quantity = Math.ceil(capSize / markPrice);
+					const bidPrice = markPrice * (1 - offset);
+					const askPrice = markPrice * (1 + offset);
 
-                const askOrder: PlaceOrder = {
-                    type: "LIMIT",
-                    side: "ASK",
-                    assetId: asset.id,
-                    price: askPrice,
-                    quantity,
-                    leverage: 1,
-                }
+					const bidOrder: PlaceOrder = {
+						type: "LIMIT",
+						side: "BID",
+						assetId: asset.id,
+						price: bidPrice,
+						quantity,
+						leverage: 1,
+					};
 
-                await placeOrder(bidOrder, marketMakerId);
-                await placeOrder(askOrder, marketMakerId);
-            }
+					const askOrder: PlaceOrder = {
+						type: "LIMIT",
+						side: "ASK",
+						assetId: asset.id,
+						price: askPrice,
+						quantity,
+						leverage: 1,
+					};
 
-        }
-    }, marketMakerInterval)
-} 
+					try {
+						await placeOrder(bidOrder, marketMakerId);
+					} catch (err) {
+						console.error(`Market maker bid failed for ${asset.symbol}:`, err);
+					}
+					try {
+						await placeOrder(askOrder, marketMakerId);
+					} catch (err) {
+						console.error(`Market maker ask failed for ${asset.symbol}:`, err);
+					}
+				}
+			}
+		} catch (err) {
+			console.error("Market maker job error:", err);
+		} finally {
+			isRunning = false;
+		}
+	}, marketMakerInterval);
+}

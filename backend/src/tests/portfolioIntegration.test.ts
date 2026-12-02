@@ -385,8 +385,15 @@ const [
 	{ initializeAssets },
 	{ initializeLatestCandles },
 	{ initializeOrderbooks, getOrderbook },
-	{ getDetailedUsersState, getUser },
-	{ placeOrder, executeOrderCancellation, executeDeposit, processExecutedTrade, closePortfolioPosition },
+	{ getDetailedUsersState, getUser, adjustUsdc },
+	{
+		placeOrder,
+		executeOrderCancellation,
+		executeDeposit,
+		processExecutedTrade,
+		closePortfolioPosition,
+		checkLiquidation,
+	},
 	{
 		getPortfolioSummary,
 		getPortfolioPositions,
@@ -957,5 +964,328 @@ describe("Portfolio Integration with Matching Engine, Position Lifecycle & Finan
 		// Both maker and taker legs recorded their own distinct Financial_Records on the same tradeId
 		const selfRecords = db.financialRecords.filter((r) => r.userId === "trader-2");
 		assert.equal(selfRecords.length, 3); // maker TRADING_FEE (0), taker REALIZED_PNL (0), taker TRADING_FEE (-selfTakerFee)
+	});
+
+	it("updates portfolio, margins, fees, and financial records across SHORT open -> increase -> partial close -> full close", async () => {
+		// 1. Maker posts BID 2 SOL @ 120 and BID 2 SOL @ 90
+		await placeOrder(
+			{ type: Order_Type.LIMIT, side: Side.BID, assetId: "asset-sol", price: 120, quantity: 2, leverage: 4 },
+			"maker-1"
+		);
+		await placeOrder(
+			{ type: Order_Type.LIMIT, side: Side.BID, assetId: "asset-sol", price: 90, quantity: 2, leverage: 4 },
+			"maker-1"
+		);
+
+		// 2. Open SHORT 2 SOL @ 120 (4x)
+		await placeOrder(
+			{ type: Order_Type.MARKET, side: Side.ASK, assetId: "asset-sol", quantity: 2, leverage: 4 },
+			"trader-1"
+		);
+		const openFee = ((120 * 2) / 4) * configData.taker_fee;
+		let pos = getUser("trader-1").positions.get("asset-sol")!;
+		assert.equal(pos.side, Side.ASK);
+		assert.equal(pos.quantity, 2);
+		closeTo(pos.average_price, 120);
+
+		// 3. Increase SHORT 2 more SOL @ 90 (4x) => total 4 SOL @ avg 105
+		await placeOrder(
+			{ type: Order_Type.MARKET, side: Side.ASK, assetId: "asset-sol", quantity: 2, leverage: 4 },
+			"trader-1"
+		);
+		const addFee = ((90 * 2) / 4) * configData.taker_fee;
+		pos = getUser("trader-1").positions.get("asset-sol")!;
+		assert.equal(pos.quantity, 4);
+		closeTo(pos.average_price, 105);
+
+		// 4. Partial close 1 SOL @ 95 => profit = (105 - 95) * 1 = +10
+		await placeOrder(
+			{ type: Order_Type.LIMIT, side: Side.ASK, assetId: "asset-sol", price: 95, quantity: 1, leverage: 4 },
+			"maker-1"
+		);
+		const partialRes = await fetch(`${baseUrl}/api/portfolio/positions/${pos.id}/close`, {
+			method: "POST",
+			headers: {
+				"Content-Type": "application/json",
+				Cookie: makeAuthCookie("trader-1"),
+			},
+			body: JSON.stringify({ quantity: 1, type: Order_Type.MARKET }),
+		});
+		assert.equal(partialRes.status, 200);
+		const partialFee = ((95 * 1) / 4) * configData.taker_fee;
+		assert.equal(getUser("trader-1").positions.get("asset-sol")?.quantity, 3);
+		closeTo(getUser("trader-1").positions.get("asset-sol")!.realized_pnl, 10);
+
+		// 5. Full close remaining 3 SOL @ 110 => loss = (105 - 110) * 3 = -15
+		await placeOrder(
+			{ type: Order_Type.LIMIT, side: Side.ASK, assetId: "asset-sol", price: 110, quantity: 3, leverage: 4 },
+			"maker-1"
+		);
+		const fullRes = await fetch(`${baseUrl}/api/portfolio/positions/${pos.id}/close`, {
+			method: "POST",
+			headers: {
+				"Content-Type": "application/json",
+				Cookie: makeAuthCookie("trader-1"),
+			},
+			body: JSON.stringify({ type: Order_Type.MARKET }),
+		});
+		assert.equal(fullRes.status, 200);
+		const fullBody = await fullRes.json();
+		assert.equal(fullBody.order.status, Order_Status.FILLED);
+		assert.equal(fullBody.order.filled_quantity, 3);
+
+		const fullFee = ((110 * 3) / 4) * configData.taker_fee;
+		const totalFees = openFee + addFee + partialFee + fullFee;
+		const netRealized = 10 - 15 - totalFees;
+
+		assert.equal((await getPortfolioPositions("trader-1")).length, 0);
+		const closed = await getClosedPortfolioPositions("trader-1");
+		assert.equal(closed.length, 1);
+		assert.equal(closed[0].id, pos.id);
+		assert.equal(closed[0].side, "SHORT");
+		assert.equal(closed[0].quantity, 0);
+		closeTo(closed[0].entryPrice, 105);
+		closeTo(closed[0].realizedPnl, -5);
+
+		const pf = db.portfolios.get("trader-1")!;
+		closeTo(pf.account_balance, 10_000 + netRealized);
+		closeTo(pf.available_balance, 10_000 + netRealized);
+		closeTo(pf.locked_margin, 0);
+		closeTo(pf.total_fees_paid, totalFees);
+		closeTo(pf.realized_pnl, netRealized);
+	});
+
+	it("handles SHORT -> LONG position reversal while preserving closed SHORT history", async () => {
+		await placeOrder(
+			{ type: Order_Type.LIMIT, side: Side.BID, assetId: "asset-eth", price: 3000, quantity: 2, leverage: 10 },
+			"maker-1"
+		);
+		await placeOrder(
+			{ type: Order_Type.MARKET, side: Side.ASK, assetId: "asset-eth", quantity: 2, leverage: 10 },
+			"trader-1"
+		);
+		const shortId = getUser("trader-1").positions.get("asset-eth")!.id;
+		const openFee = ((3000 * 2) / 10) * configData.taker_fee;
+
+		// Buy 5 ETH @ 2800 => closes SHORT 2 ETH (+400) and opens LONG 3 ETH @ 2800
+		await placeOrder(
+			{ type: Order_Type.LIMIT, side: Side.ASK, assetId: "asset-eth", price: 2800, quantity: 5, leverage: 10 },
+			"maker-1"
+		);
+		await placeOrder(
+			{ type: Order_Type.MARKET, side: Side.BID, assetId: "asset-eth", quantity: 5, leverage: 10 },
+			"trader-1"
+		);
+		const flipFee = ((2800 * 5) / 10) * configData.taker_fee;
+
+		const newLong = getUser("trader-1").positions.get("asset-eth")!;
+		assert.notEqual(newLong.id, shortId);
+		assert.equal(newLong.side, Side.BID);
+		assert.equal(newLong.quantity, 3);
+		assert.equal(newLong.average_price, 2800);
+
+		const closed = await getClosedPortfolioPositions("trader-1");
+		assert.equal(closed.length, 1);
+		assert.equal(closed[0].id, shortId);
+		assert.equal(closed[0].side, "SHORT");
+		assert.equal(closed[0].quantity, 0);
+		closeTo(closed[0].realizedPnl, 400);
+
+		const pf = db.portfolios.get("trader-1")!;
+		closeTo(pf.account_balance, 10_000 + 400 - openFee - flipFee);
+		closeTo(pf.locked_margin, (2800 * 3) / 10);
+		closeTo(pf.realized_pnl, 400 - openFee - flipFee);
+	});
+
+	it("allows fully-margined users to close/reduce and safely flip within released margin, while blocking concurrent double-close", async () => {
+		// Create a user with exact $1000.4 balance (IM = 1000 + open taker fee = 0.4 => avail = 0 after open)
+		db.users.set("tight-trader", {
+			id: "tight-trader",
+			name: "Tight Trader",
+			username: "tight",
+			img_url: null,
+			total_deposit: 1000.4,
+			usdc: 1000.4,
+			funding_unpaid: 0,
+		});
+		await getDetailedUsersState();
+
+		await placeOrder(
+			{ type: Order_Type.LIMIT, side: Side.ASK, assetId: "asset-eth", price: 3000, quantity: 1, leverage: 3 },
+			"maker-1"
+		);
+		await placeOrder(
+			{ type: Order_Type.MARKET, side: Side.BID, assetId: "asset-eth", quantity: 1, leverage: 3 },
+			"tight-trader"
+		);
+		const pos = getUser("tight-trader").positions.get("asset-eth")!;
+		assert.ok(db.portfolios.get("tight-trader")!.available_balance <= 1e-9);
+
+		// Maker provides bid liquidity for closing
+		await placeOrder(
+			{ type: Order_Type.LIMIT, side: Side.BID, assetId: "asset-eth", price: 3000, quantity: 2, leverage: 3 },
+			"maker-1"
+		);
+
+		// Concurrent double-close: fire two full close requests simultaneously!
+		const [res1, res2] = await Promise.all([
+			fetch(`${baseUrl}/api/portfolio/positions/${pos.id}/close`, {
+				method: "POST",
+				headers: {
+					"Content-Type": "application/json",
+					Cookie: makeAuthCookie("tight-trader"),
+				},
+				body: JSON.stringify({ type: Order_Type.MARKET }),
+			}),
+			fetch(`${baseUrl}/api/portfolio/positions/${pos.id}/close`, {
+				method: "POST",
+				headers: {
+					"Content-Type": "application/json",
+					Cookie: makeAuthCookie("tight-trader"),
+				},
+				body: JSON.stringify({ type: Order_Type.MARKET }),
+			}),
+		]);
+		const statuses = [res1.status, res2.status].sort();
+		assert.deepEqual(statuses, [200, 400]);
+		// Must NOT open an opposite short position!
+		assert.equal(getUser("tight-trader").positions.size, 0);
+		assert.equal((await getClosedPortfolioPositions("tight-trader")).length, 1);
+		closeTo(db.portfolios.get("tight-trader")!.locked_margin, 0);
+		assert.ok(db.portfolios.get("tight-trader")!.available_balance > 999);
+
+		// Verify flip margin check uses released margin on trader-1 (balance 10000):
+		// Open LONG 20 SOL @ 100 with 1x (IM = 2000, avail ~ 8000) -> flip ASK 105 SOL @ 100 (needs 8500 IM for excess 85, avail 8000 + released 2000 = 10000 >= 8500 -> succeeds!)
+		await placeOrder(
+			{ type: Order_Type.LIMIT, side: Side.ASK, assetId: "asset-sol", price: 100, quantity: 20, leverage: 1 },
+			"maker-1"
+		);
+		await placeOrder(
+			{ type: Order_Type.MARKET, side: Side.BID, assetId: "asset-sol", quantity: 20, leverage: 1 },
+			"trader-1"
+		);
+		await placeOrder(
+			{ type: Order_Type.LIMIT, side: Side.BID, assetId: "asset-sol", price: 100, quantity: 150, leverage: 1 },
+			"maker-1"
+		);
+		// Excess 130 SOL @ 100 (1x) = 13000 > avail (~8000) + released (2000) = 10000 -> rejected!
+		await assert.rejects(
+			() =>
+				placeOrder(
+					{ type: Order_Type.MARKET, side: Side.ASK, assetId: "asset-sol", quantity: 150, leverage: 1 },
+					"trader-1"
+				),
+			/enough margin/
+		);
+		// Excess 85 SOL @ 100 (1x) = 8500 <= 10000 -> succeeds!
+		await placeOrder(
+			{ type: Order_Type.MARKET, side: Side.ASK, assetId: "asset-sol", quantity: 105, leverage: 1 },
+			"trader-1"
+		);
+		assert.equal(getUser("trader-1").positions.get("asset-sol")?.side, Side.ASK);
+		assert.equal(getUser("trader-1").positions.get("asset-sol")?.quantity, 85);
+	});
+
+	it("handles multi-fill matching, partial-fill liquidity checks, and LIMIT position close orders", async () => {
+		// Maker posts 2 ASK SOL @ 100 and 2 ASK SOL @ 110
+		await placeOrder(
+			{ type: Order_Type.LIMIT, side: Side.ASK, assetId: "asset-sol", price: 100, quantity: 2, leverage: 5 },
+			"maker-1"
+		);
+		await placeOrder(
+			{ type: Order_Type.LIMIT, side: Side.ASK, assetId: "asset-sol", price: 110, quantity: 2, leverage: 5 },
+			"maker-1"
+		);
+
+		// Trader-1 buys 3 SOL (fills 2 @ 100 + 1 @ 110 => avg 103.3333..., leaving 1 SOL @ 110 on book)
+		await placeOrder(
+			{ type: Order_Type.MARKET, side: Side.BID, assetId: "asset-sol", quantity: 3, leverage: 5 },
+			"trader-1"
+		);
+		const pos = getUser("trader-1").positions.get("asset-sol")!;
+		assert.equal(pos.quantity, 3);
+		closeTo(pos.average_price, (2 * 100 + 1 * 110) / 3);
+
+		// Trader-2 tries to market buy 2 SOL when only 1 SOL remains on the partially filled order -> must reject 422!
+		await assert.rejects(
+			() =>
+				placeOrder(
+					{ type: Order_Type.MARKET, side: Side.BID, assetId: "asset-sol", quantity: 2, leverage: 5 },
+					"trader-2"
+				),
+			/not enough liquidity/
+		);
+
+		// Trader-1 places a resting LIMIT close order for 1 SOL @ 105 via close endpoint (inside maker's 110 ask)
+		const limitCloseRes = await fetch(`${baseUrl}/api/portfolio/positions/${pos.id}/close`, {
+			method: "POST",
+			headers: {
+				"Content-Type": "application/json",
+				Cookie: makeAuthCookie("trader-1"),
+			},
+			body: JSON.stringify({ quantity: 1, type: Order_Type.LIMIT, price: 105 }),
+		});
+		assert.equal(limitCloseRes.status, 200);
+		const limitCloseBody = await limitCloseRes.json();
+		assert.equal(limitCloseBody.order.status, Order_Status.OPEN);
+		assert.equal(getUser("trader-1").orders.size, 1);
+
+		// Maker-1 hits that resting LIMIT close order (105 < 110) with a MARKET BID 1 SOL -> reduces Trader-1 position to 2
+		await placeOrder(
+			{ type: Order_Type.MARKET, side: Side.BID, assetId: "asset-sol", quantity: 1, leverage: 5 },
+			"maker-1"
+		);
+		assert.equal(getUser("trader-1").orders.size, 0);
+		assert.equal(getUser("trader-1").positions.get("asset-sol")?.quantity, 2);
+		closeTo(
+			getUser("trader-1").positions.get("asset-sol")!.realized_pnl,
+			105 - (2 * 100 + 1 * 110) / 3
+		);
+	});
+
+	it("tracks deposits/withdrawals in Portfolio and rejects withdrawing locked margin, and preserves liquidated positions", async () => {
+		// Deposit +2000 to trader-1
+		await executeDeposit("trader-1", 2000);
+		let pf = db.portfolios.get("trader-1")!;
+		closeTo(pf.account_balance, 12_000);
+		closeTo(pf.total_deposited, 12_000);
+
+		// Open LONG 1 BTC @ 50000 with 5x => locked IM = 10,000, available ~ 2,000
+		await placeOrder(
+			{ type: Order_Type.LIMIT, side: Side.ASK, assetId: "asset-btc", price: 50000, quantity: 1, leverage: 5 },
+			"maker-1"
+		);
+		await placeOrder(
+			{ type: Order_Type.MARKET, side: Side.BID, assetId: "asset-btc", quantity: 1, leverage: 5 },
+			"trader-1"
+		);
+
+		// Trying to withdraw 5000 (exceeding ~2000 available) must fail with 422
+		await assert.rejects(() => executeDeposit("trader-1", -5000), /available balance/i);
+
+		// Withdrawing 1000 succeeds
+		await executeDeposit("trader-1", -1000);
+		pf = db.portfolios.get("trader-1")!;
+		closeTo(pf.total_withdrawn, 1000);
+
+		// Trigger liquidation on trader-1: drop mark price so equity < MM
+		await placeOrder(
+			{ type: Order_Type.LIMIT, side: Side.BID, assetId: "asset-btc", price: 40000, quantity: 1, leverage: 1 },
+			"maker-1"
+		);
+		mockMarkPrices.set("asset-btc", 38000); // loss = -12000, balance ~ 11000 => equity < 0 < MM (250)
+		await checkLiquidation();
+
+		assert.equal(getUser("trader-1").positions.size, 0);
+		assert.equal(getUser("trader-1").usdc, 0);
+		const closedAfterLiq = await getClosedPortfolioPositions("trader-1");
+		assert.equal(closedAfterLiq.length, 1);
+		assert.equal(closedAfterLiq[0].quantity, 0);
+		closeTo(closedAfterLiq[0].realizedPnl, -10_000);
+		assert.ok(
+			db.financialRecords.some(
+				(r) => r.userId === "trader-1" && r.type === Financial_Record_Type.LIQUIDATION
+			)
+		);
 	});
 });

@@ -23,15 +23,18 @@ import { addAccountMetricResponse, respondToSubscribers } from "./webSocket/util
 import { clearAllResponses } from "./webSocket/state.js";
 import { UserWithPositionsAndOpenOrders } from "./types.js";
 import { v4 as uuid } from "uuid";
+import { AppError } from "../../shared/error.mjs";
 import { PlaceOrder } from "../../shared/types.mjs";
 import { deposit, getAllUsers, getUser, isUser, restoreUsersState, snapshotUsersState } from "./store/userStore.js";
 import { restoreOrderbooks, snapshotOrderbooks } from "./store/orderbookStore.js";
 import { restoreCandles, snapshotCandles } from "./store/candleStore.js";
 import {
 	calculateAccountEquity,
+	calculateAvailableBalance,
 	calculateTotalUnrealizedPnl,
 } from "./services/portfolioCalculationService.js";
 import {
+	QUANTITY_EPSILON,
 	UserPortfolioDelta,
 	applyTradeLegToUserPortfolio,
 	buildFinancialRecordAction,
@@ -208,7 +211,7 @@ function assembleDatabaseActions(ctx: ExchangeStagingContext): Array<ExchangeDat
 }
 
 // Serialized & transactionally consistent exchange operation runner with rollback on DB failure.
-export async function runExchangeOperation(operation: () => void) {
+export async function runExchangeOperation(operation: () => Promise<void> | void) {
 	const run = async () => {
 		const usersSnapshot = snapshotUsersState();
 		const orderbooksSnapshot = snapshotOrderbooks();
@@ -220,7 +223,7 @@ export async function runExchangeOperation(operation: () => void) {
 		activeStaging = staging;
 
 		try {
-			operation();
+			await operation();
 			const actionsToCommit = assembleDatabaseActions(staging);
 			await pushToDatabase(actionsToCommit);
 			respondToSubscribers();
@@ -271,16 +274,31 @@ export async function executeOrderCancellation(userId: User["id"], orderId: Orde
 }
 
 /**
- * Validates ownership and executes a partial or full position close through the matching engine.
+ * Validates ownership and executes a partial or full position close atomically inside
+ * the serialized exchange queue so concurrent close requests cannot over-close.
  */
 export async function closePortfolioPosition(
 	userId: User["id"],
 	positionId: Position["id"],
 	options?: { quantity?: number; type?: Order_Type; price?: number }
 ) {
-	const { closeOrder } = await validateAndBuildClosePositionOrder(userId, positionId, options);
-	await placeOrder(closeOrder, userId);
-	return closeOrder;
+	let executedOrder: Order | PlaceOrder | undefined;
+	await runExchangeOperation(async () => {
+		const { closeOrder } = await validateAndBuildClosePositionOrder(userId, positionId, options);
+		const order: Order = {
+			...closeOrder,
+			createdAt: new Date(Date.now()),
+			updatedAt: new Date(Date.now()),
+			status: Order_Status.OPEN,
+			filled_quantity: 0,
+			average_filled_price: 0,
+			id: uuid(),
+			userId,
+			price: closeOrder.price ?? null,
+		};
+		executedOrder = matchingEngine(order, false) ?? order;
+	});
+	return executedOrder!;
 }
 
 /**
@@ -292,12 +310,21 @@ export async function executeDeposit(userId: User["id"], rawAmount: number) {
 		const initialBalance = curUser.usdc;
 		const initialTotalDeposited = curUser.total_deposit;
 
-		let amount = rawAmount;
-		if (amount + curUser.usdc < 0) {
-			amount = -curUser.usdc;
-		}
+		const amount = rawAmount;
 		if (amount === 0) {
 			return;
+		}
+		if (amount < 0) {
+			const { unrealizedPnl } = calculateTotalUnrealizedPnl(curUser.positions.values());
+			const accountEquity = calculateAccountEquity(curUser.usdc, unrealizedPnl, curUser.funding_unpaid);
+			const availableBalance = calculateAvailableBalance(
+				accountEquity,
+				curUser.initialMargin + curUser.orderMargin
+			);
+			const maxWithdrawable = Math.max(0, Math.min(curUser.usdc, availableBalance));
+			if (Math.abs(amount) > maxWithdrawable + QUANTITY_EPSILON) {
+				throw new AppError("Insufficient available balance for withdrawal.", 422);
+			}
 		}
 
 		deposit(curUser, amount);

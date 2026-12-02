@@ -600,7 +600,10 @@ export function applyTradeLegToUserPortfolio(params: {
 
 		const closedSnapshot = { ...position };
 		positionActions.push(async (tx) => {
-			closedSnapshot.portfolioId = closedSnapshot.portfolioId ?? user.portfolioId ?? null;
+			const pfId = closedSnapshot.portfolioId ?? user.portfolioId ?? (await ensurePortfolioInDB(user, tx)).id;
+			user.portfolioId = pfId;
+			position.portfolioId = pfId;
+			closedSnapshot.portfolioId = pfId;
 			return updatePositionInDB(closedSnapshot, tx);
 		});
 		addPositionResponse({ ...position });

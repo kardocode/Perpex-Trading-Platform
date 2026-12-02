@@ -1,81 +1,80 @@
 import { Order, Order_Type, Side } from "./generated/prisma/client.js";
-import { calculateMarginWithFee } from "./utils.js";	
+import { calculateMarginWithFee } from "./utils.js";
 import { AppError } from "../../shared/error.mjs";
 import { getOrderbook } from "./store/orderbookStore.js";
 import config from "../../shared/config.mjs";
 
 const makerFee = config.maker_fee;
 const takerFee = config.taker_fee;
+const QUANTITY_EPSILON = 1e-12;
 
-export function calculateMarginAndCheckLiquidity(order: Order) {	
+/**
+ * Checks orderbook liquidity (for market orders) and calculates the incremental
+ * initial margin + fee required for an incoming order.
+ *
+ * When `reducibleQuantity > 0`, the first `reducibleQuantity` units reduce an
+ * existing opposite-side position and require zero incremental initial margin;
+ * only the excess units beyond `reducibleQuantity` require new margin.
+ */
+export function calculateMarginAndCheckLiquidity(
+	order: Order,
+	reducibleQuantity: number = 0,
+	ignoreMarketLiquidityError: boolean = false
+) {
 	const orderbook = getOrderbook(order.assetId);
 
 	let margin = 0;
+	let remainingQuantity = order.quantity;
+	let remainingReducible = Math.max(0, reducibleQuantity);
 
-	if (order.side === Side.ASK) {
-		let remainingQuantity = order.quantity;
+	const isAsk = order.side === Side.ASK;
+	const orderPrice = order.price || (isAsk ? 0 : Number.MAX_SAFE_INTEGER);
+	const counterOrders = isAsk
+		? orderbook.bidOrderbook.orders.keys
+		: orderbook.askOrderbook.orders.keys;
 
-		// if its a market order, price is 0.
-		const orderPrice = order.price || 0;
-		for (let bidOrder of orderbook.bidOrderbook.orders.keys) {
-			// checking condition -> asking price is greater than maximum bidding price. (maker)
-			if (orderPrice > bidOrder.price) {
-				margin += calculateMarginWithFee(orderPrice, remainingQuantity, order.leverage, makerFee);
-				remainingQuantity = 0;
-				break;
-			}
+	const accumulateMargin = (price: number, qty: number, feeRate: number) => {
+		if (qty <= QUANTITY_EPSILON) return;
+		const absorbedByReduce = Math.min(qty, remainingReducible);
+		remainingReducible -= absorbedByReduce;
+		const marginableQty = qty - absorbedByReduce;
+		if (marginableQty > QUANTITY_EPSILON) {
+			margin += calculateMarginWithFee(price, marginableQty, order.leverage, feeRate);
+		}
+	};
 
-			// checking condition -> remaining quantity is less than current bidOrder quantity (taker)
-			if (remainingQuantity <= bidOrder.quantity) {
-				margin += calculateMarginWithFee(bidOrder.price, remainingQuantity, order.leverage, takerFee);
-				remainingQuantity = 0;
-				break;
-			}
+	for (const counterOrder of counterOrders) {
+		const counterRemaining = counterOrder.quantity - counterOrder.filled_quantity;
+		if (counterRemaining <= QUANTITY_EPSILON) continue;
 
-			// otherwise, consume this order and move ahead.
-			margin += calculateMarginWithFee(bidOrder.price, bidOrder.quantity, order.leverage, takerFee);
-			remainingQuantity -= bidOrder.quantity;
+		const crossesSpread = isAsk
+			? orderPrice <= counterOrder.price
+			: orderPrice >= counterOrder.price;
+		if (!crossesSpread) {
+			accumulateMargin(orderPrice, remainingQuantity, makerFee);
+			remainingQuantity = 0;
+			break;
 		}
 
-		// if still quantity remaining. (maker)
-		if (remainingQuantity) {
-			if (order.type === Order_Type.MARKET) {
+		if (remainingQuantity <= counterRemaining + QUANTITY_EPSILON) {
+			accumulateMargin(counterOrder.price, remainingQuantity, takerFee);
+			remainingQuantity = 0;
+			break;
+		}
+
+		accumulateMargin(counterOrder.price, counterRemaining, takerFee);
+		remainingQuantity -= counterRemaining;
+	}
+
+	if (remainingQuantity > QUANTITY_EPSILON) {
+		if (order.type === Order_Type.MARKET) {
+			if (!ignoreMarketLiquidityError) {
 				throw new AppError("There is not enough liquidity in market.", 422);
 			}
-
-			margin += calculateMarginWithFee(orderPrice, remainingQuantity, order.leverage, makerFee);
-		}
-	} else {
-		let remainingQuantity = order.quantity;
-		const orderPrice = order.price ||  Number.MAX_SAFE_INTEGER;
-		for (let askOrder of orderbook.askOrderbook.orders.keys) {
-			// checking condition -> bidding price is less than minimum asking price. (maker)
-			if (orderPrice < askOrder.price) {
-				margin += calculateMarginWithFee(orderPrice, remainingQuantity, order.leverage, makerFee);
-				remainingQuantity = 0;
-				break;
-			}
-
-			// checking condition -> remaining quantity is less than current askOrder quantity (taker)
-			if (remainingQuantity <= askOrder.quantity) {
-				margin += calculateMarginWithFee(askOrder.price, remainingQuantity, order.leverage, takerFee);
-				remainingQuantity = 0;
-				break;
-			}
-
-			// otherwise, consume this order and move ahead.
-			margin += calculateMarginWithFee(askOrder.price, askOrder.quantity, order.leverage, takerFee);
-			remainingQuantity -= askOrder.quantity;
+			return margin;
 		}
 
-		// if still quantity remaining. (maker)
-		if (remainingQuantity) {
-			if (order.type === Order_Type.MARKET) {
-				throw new AppError("There is not enough liquidity in market.", 422); // todo, create new Error Class extending this one.
-			}
-
-			margin += calculateMarginWithFee(orderPrice, remainingQuantity, order.leverage, makerFee);
-		}
+		accumulateMargin(orderPrice, remainingQuantity, makerFee);
 	}
 
 	return margin;
