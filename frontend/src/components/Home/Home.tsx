@@ -25,11 +25,13 @@ function Home() {
 			history.replaceState(null, "", window.location.pathname + window.location.search);
 		}
 		verifyUserAuthenticationRemote();
-	}, []);
+	}, [verifyUserAuthenticationRemote]);
 
-	if (allAssetStatus === "error" || accountMetricsStatus === "error") {
-		navigate("/server-error");
-	}
+	useEffect(() => {
+		if (allAssetStatus === "error" || accountMetricsStatus === "error") {
+			navigate("/server-error");
+		}
+	}, [allAssetStatus, accountMetricsStatus, navigate]);
 
 	return (
 		<div className="flex w-dvw mb-10">

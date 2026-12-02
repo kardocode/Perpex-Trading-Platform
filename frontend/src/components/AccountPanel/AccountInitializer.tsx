@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import PositionPanel from "./PositionPanel";
 import { useInitializePositions } from "../../lib/hooks/positionHooks";
 import { useInitializeOrders } from "../../lib/hooks/orderHooks";
@@ -7,12 +8,16 @@ import OpenOrderPanel from "./OpenOrderPanel";
 import FilledHistoryPanel from "./FilledHistoryPanel";
 
 function AccountInitializer({ section }: { section: string }) {
-	// console.log("very inside")
 	const initializePositionsStatus = useInitializePositions();
 	const initializeOrdersStatus = useInitializeOrders();
 	const navigate = useNavigate();
 
-	if (initializeOrdersStatus === "error" || initializePositionsStatus === "error") navigate("/server-error");
+	useEffect(() => {
+		if (initializeOrdersStatus === "error" || initializePositionsStatus === "error") {
+			navigate("/server-error");
+		}
+	}, [initializeOrdersStatus, initializePositionsStatus, navigate]);
+
 	if (initializeOrdersStatus === "loading" || initializePositionsStatus === "loading") return <Loading />;
 
 	switch (section) {

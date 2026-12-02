@@ -8,38 +8,44 @@ import { useStore } from "../store/store";
 export const useInitializePositions = (): LoadStatus => {
 	const [status, setStatus] = useState<LoadStatus>("loading");
 
+	const hasAssets = useStore((state) => Boolean(state.assetMap));
 	const fetchPositions = useStore((state) => state.fetchPositions);
 	const updatePositions = useStore((state) => state.updatePositions);
 	const syncMarkPrice = useStore((state) => state.syncMarkPriceConnectionsWithPositionUpdates);
 	const initializePositionMarkPrices = useStore((state) => state.initializePositionMarkPrices);
 
-	const subscriber: Subscriber = {
-		channel: "positions",
-		callback: (response: WsResponse) => {
-			if (response.channel === "positions") {
-				syncMarkPrice(response.message);
-				updatePositions(response.message);
-			}
-		},
-	};
-
-	const initializePositions = async () => {
-		try {
-			await fetchPositions();
-			await initializePositionMarkPrices();
-			
-			addSubscriber(subscriber);
-			setStatus("ready");
-		} catch (e) {
-			console.error(e);
-			setStatus("error");
-		}
-	};
-
 	useEffect(() => {
+		if (!hasAssets) return;
+		let active = true;
+		const subscriber: Subscriber = {
+			channel: "positions",
+			callback: (response: WsResponse) => {
+				if (response.channel === "positions") {
+					syncMarkPrice(response.message);
+					updatePositions(response.message);
+				}
+			},
+		};
+
+		const initializePositions = async () => {
+			try {
+				await fetchPositions();
+				await initializePositionMarkPrices();
+				if (!active) return;
+				addSubscriber(subscriber);
+				setStatus("ready");
+			} catch (e) {
+				console.error(e);
+				if (active) setStatus("error");
+			}
+		};
+
 		initializePositions();
-		return () => removeSubscriber(subscriber);
-	}, []);
+		return () => {
+			active = false;
+			removeSubscriber(subscriber);
+		};
+	}, [hasAssets, fetchPositions, initializePositionMarkPrices, syncMarkPrice, updatePositions]);
 
 	return status;
 };
@@ -57,7 +63,7 @@ export const usePnl = (): Loadable<number> => {
 	if (positions.status === "loading" || markPrices.status === "loading") return { status: "loading" };
 
 	const pnl = positions.data.reduce((pnl, position) => {
-		const markPrice = markPrices.data.get(position.id);
+		const markPrice = markPrices.data.get(position.assetId);
 		if (!markPrice) return pnl;
 
 		let profit = (markPrice - position.average_price) * position.quantity;

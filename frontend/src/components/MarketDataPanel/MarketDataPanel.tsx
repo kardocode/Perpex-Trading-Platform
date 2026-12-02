@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Switch from "../Switch";
 import OrderBook from "./OrderbookComponent";
 import TradeBook from "./TradeBookComponent";
@@ -16,11 +16,14 @@ function MarketDataPanel() {
 	const navigate = useNavigate();
 	const tradebookStatus = useInitializeTradebook(asset);
 	const orderbookStatus = useInitializeOrderbook(asset);
-	if (asset.status === "loading") return <Loading />;
 
-	if (tradebookStatus === "error" || orderbookStatus === "error") {
-		navigate("/server-error");
-	} // should be error here.
+	useEffect(() => {
+		if (tradebookStatus === "error" || orderbookStatus === "error") {
+			navigate("/server-error");
+		}
+	}, [tradebookStatus, orderbookStatus, navigate]);
+
+	if (asset.status === "loading") return <Loading />;
 	
 	return (
 		<div className="bg-background-2 rounded-xl h-full w-full">

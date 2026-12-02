@@ -6,6 +6,35 @@ import type { MarkPriceSlice, Store } from "./types";
 
 const markPriceConnections = new Map<Asset["id"], { ws: WebSocket; subscriptionCount: number }>();
 
+async function fetchAssetMarkPriceWithFallback(symbol: string): Promise<number | null> {
+	try {
+		const response = await axios.get("https://fapi.binance.com/fapi/v1/premiumIndex", {
+			params: { symbol: symbol + "USDC" },
+			timeout: 5000,
+		});
+		const parsed = parseFloat(response.data.markPrice);
+		if (Number.isFinite(parsed) && parsed > 0) {
+			return parsed;
+		}
+	} catch {
+		// Fall back to backend cached mark price if Binance REST is unreachable or rate-limited
+	}
+
+	try {
+		const backendRes = await axios.get<number>("/api/asset/mark-price", {
+			params: { symbol },
+		});
+		const parsed = Number(backendRes.data);
+		if (Number.isFinite(parsed) && parsed > 0) {
+			return parsed;
+		}
+	} catch {
+		// Return null gracefully so position table renders without redirecting to /server-error
+	}
+
+	return null;
+}
+
 export const createMarkPriceSlice: StateCreator<Store, [], [], MarkPriceSlice> = (set, get) => ({
 	markPrices: null,
 	updateMarkPrice: (asset: Asset, price: number) => {
@@ -23,39 +52,40 @@ export const createMarkPriceSlice: StateCreator<Store, [], [], MarkPriceSlice> =
 		});
 	},
 	initializePositionMarkPrices: async () => {
-		try {
-			const positions = get().positions;
+		const positions = get().positions;
+		const assetMap = get().assetMap;
 
-			if (positions) {
-
-				// fetch mark prices for each position
-				const markPricesArray = await Promise.all(
-					positions.map(async (position) => {
-						const asset = get().assetMap?.get(position.assetId);
-						if (!asset) {
-							throw new Error("please fetch the assets before fetching markprices.");
-						}
-						const response = await axios.get("https://fapi.binance.com/fapi/v1/premiumIndex", {
-							params: { symbol: asset.symbol + "USDC" },
-						});
-						return [asset.id, parseFloat(response.data.markPrice)] as [string, number];
-					})
-				);
-				set(() => ({
-					markPrices: new Map(markPricesArray),
-				}));
-
-				// subscribe to mark prices for each position
-				positions.forEach((position) => {
-					const asset = get().getAsset(position.assetId)!; // asset is guaranteed to be defined because we fetched the assets and positions
-					get().subscribeToMarkPrice(asset);
-				});
-			} else {
-				throw new Error("please fetch assets and positions before fetching markprices.");
-			}
-		} catch (e) {
-			throw new Error("Error fetching markPrices: " + (e instanceof Error ? e.message : String(e)));
+		if (!positions || positions.length === 0 || !assetMap) {
+			return;
 		}
+
+		const markPricesEntries = await Promise.all(
+			positions.map(async (position) => {
+				const asset = assetMap.get(position.assetId);
+				if (!asset) {
+					return null;
+				}
+				const price = await fetchAssetMarkPriceWithFallback(asset.symbol);
+				return price !== null ? ([asset.id, price] as [string, number]) : null;
+			})
+		);
+
+		set((state) => {
+			const nextPrices = new Map(state.markPrices);
+			for (const entry of markPricesEntries) {
+				if (entry) {
+					nextPrices.set(entry[0], entry[1]);
+				}
+			}
+			return { markPrices: nextPrices };
+		});
+
+		positions.forEach((position) => {
+			const asset = assetMap.get(position.assetId);
+			if (asset) {
+				get().subscribeToMarkPrice(asset);
+			}
+		});
 	},
 	subscribeToMarkPrice(asset: Asset) {
 		const assetId = asset.id;
@@ -65,12 +95,12 @@ export const createMarkPriceSlice: StateCreator<Store, [], [], MarkPriceSlice> =
 			return;
 		}
 
-		// fetching initial mark price. (it is being done because ws's first markPrice is a little slow.)
-		axios.get("https://fapi.binance.com/fapi/v1/premiumIndex", {
-			params: { symbol: asset.symbol + "USDC" },
-		}).then((response)=>{
-			get().updateMarkPrice(asset, parseFloat(response.data.markPrice));
-		})
+		// fetching initial mark price (with backend fallback if Binance REST fails)
+		fetchAssetMarkPriceWithFallback(asset.symbol).then((price) => {
+			if (price !== null) {
+				get().updateMarkPrice(asset, price);
+			}
+		});
 
 		const symbol = asset.symbol.toLowerCase() + "usdc";
 		let retries = 0;
