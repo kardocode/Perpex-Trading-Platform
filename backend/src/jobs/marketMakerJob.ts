@@ -1,7 +1,7 @@
 import { getUser } from "../store/userStore.js";
 import configData from "../../../shared/config.mjs";
 import { getAllAssets } from "../store/assetStore.js";
-import { executeOrderCancellation, placeOrder } from "../exchangeController.js";
+import { cancelAllUserOrders, placeOrder } from "../exchangeController.js";
 import { getMarkPrice } from "../store/priceStore.js";
 import { PlaceOrder } from "../../../shared/types.mjs";
 
@@ -9,7 +9,7 @@ const marketMakerId = configData.market_maker_id;
 const marketMakerInterval = configData.market_maker_refresh_interval_ms;
 
 export function initializeMarketMaker() {
-	const user = getUser(marketMakerId);
+	getUser(marketMakerId);
 	const offsetMultiplier = [0.002, 0.005, 0.0075, 0.01];
 	const capitalSizes = [200000, 500000, 750000, 1000000];
 	const assets = getAllAssets();
@@ -20,15 +20,7 @@ export function initializeMarketMaker() {
 		isRunning = true;
 
 		try {
-			const orderIdList = Array.from(user.orders.keys());
-			for (const orderId of orderIdList) {
-				if (!user.orders.has(orderId)) continue;
-				try {
-					await executeOrderCancellation(marketMakerId, orderId);
-				} catch (err) {
-					console.error(`Market maker cancel failed for order ${orderId}:`, err);
-				}
-			}
+			await cancelAllUserOrders(marketMakerId);
 
 			for (const asset of assets) {
 				const markPrice = getMarkPrice(asset.id);

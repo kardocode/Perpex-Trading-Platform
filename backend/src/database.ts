@@ -493,11 +493,17 @@ export async function pushToDatabase(
 	databaseActions: Array<(tx: PrismaTx) => Promise<any> | PrismaPromise<any>>
 ) {
 	if (databaseActions.length === 0) return;
-	await prisma.$transaction(async (tx) => {
-		for (const fn of databaseActions) {
-			await fn(tx);
+	await prisma.$transaction(
+		async (tx) => {
+			for (const fn of databaseActions) {
+				await fn(tx);
+			}
+		},
+		{
+			maxWait: 10_000,
+			timeout: 30_000,
 		}
-	});
+	);
 }
 
 export async function depositInDB(userId: User["id"], amount: number, tx: PrismaClientOrTx = prisma) {

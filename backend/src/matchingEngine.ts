@@ -128,8 +128,8 @@ function decreaseOrder(userId: User["id"], orderId: Order["id"], fill: number) {
 
 export function cancelOrder(userId: User["id"], orderId: Order["id"]) {
 	const user = getUser(userId);
-	const order = getOrderOfUser(user, orderId);
-	if (order.status === "FILLED") return;
+	const order = user.orders.get(orderId);
+	if (!order || order.status !== Order_Status.OPEN) return;
 	touchUserPortfolioDelta(user);
 	const remaining_quantity = order.quantity - order.filled_quantity;
 	const margin = calculateMarginWithFee(order.price, remaining_quantity, order.leverage, config.maker_fee);

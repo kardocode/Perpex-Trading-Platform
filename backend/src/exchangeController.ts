@@ -273,6 +273,20 @@ export async function executeOrderCancellation(userId: User["id"], orderId: Orde
 	});
 }
 
+const CANCEL_BATCH_SIZE = 10;
+
+export async function cancelAllUserOrders(userId: User["id"]) {
+	const orderIds = Array.from(getUser(userId).orders.keys());
+	for (let i = 0; i < orderIds.length; i += CANCEL_BATCH_SIZE) {
+		const batch = orderIds.slice(i, i + CANCEL_BATCH_SIZE);
+		await runExchangeOperation(() => {
+			for (const orderId of batch) {
+				cancelOrder(userId, orderId);
+			}
+		});
+	}
+}
+
 /**
  * Validates ownership and executes a partial or full position close atomically inside
  * the serialized exchange queue so concurrent close requests cannot over-close.
