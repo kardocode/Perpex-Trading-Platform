@@ -97,7 +97,12 @@ router.post(
 		const userId = getAuthenticatedUserId(req);
 		const { positionId } = portfolioPositionIdParamValidation.parse(req.params);
 		const body = closePositionBodyValidation.parse(req.body ?? {});
-		const order = await closePortfolioPosition(userId, positionId, body);
+		const idempotencyKeyHeader = req.header("idempotency-key")?.trim();
+		const idempotencyKey = idempotencyKeyHeader || body.idempotencyKey;
+		const order = await closePortfolioPosition(userId, positionId, {
+			...body,
+			...(idempotencyKey ? { idempotencyKey } : {}),
+		});
 		res.status(200).json({ message: "success", order });
 	})
 );

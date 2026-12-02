@@ -65,6 +65,20 @@ type ExchangeStagingContext = {
 let activeStaging: ExchangeStagingContext | null = null;
 let operationQueue: Promise<void> = Promise.resolve();
 
+const IDEMPOTENCY_TTL_MS = 5 * 60 * 1000;
+const closePositionIdempotencyCache = new Map<
+	string,
+	{ timestamp: number; order: Order | PlaceOrder }
+>();
+
+function pruneIdempotencyCache(now: number): void {
+	for (const [key, entry] of closePositionIdempotencyCache) {
+		if (now - entry.timestamp > IDEMPOTENCY_TTL_MS) {
+			closePositionIdempotencyCache.delete(key);
+		}
+	}
+}
+
 function createEmptyStaging(): ExchangeStagingContext {
 	return {
 		portfolioDeltas: new Map(),
@@ -294,24 +308,59 @@ export async function cancelAllUserOrders(userId: User["id"]) {
 export async function closePortfolioPosition(
 	userId: User["id"],
 	positionId: Position["id"],
-	options?: { quantity?: number; type?: Order_Type; price?: number }
+	options?: { quantity?: number; type?: Order_Type; price?: number; idempotencyKey?: string }
 ) {
+	const rawIdempotencyKey = options?.idempotencyKey?.trim();
+	const scopedKey = rawIdempotencyKey ? `${userId}:${positionId}:${rawIdempotencyKey}` : null;
+
+	if (scopedKey) {
+		pruneIdempotencyCache(Date.now());
+		const cached = closePositionIdempotencyCache.get(scopedKey);
+		if (cached) {
+			return cached.order;
+		}
+	}
+
 	let executedOrder: Order | PlaceOrder | undefined;
-	await runExchangeOperation(async () => {
-		const { closeOrder } = await validateAndBuildClosePositionOrder(userId, positionId, options);
-		const order: Order = {
-			...closeOrder,
-			createdAt: new Date(Date.now()),
-			updatedAt: new Date(Date.now()),
-			status: Order_Status.OPEN,
-			filled_quantity: 0,
-			average_filled_price: 0,
-			id: uuid(),
-			userId,
-			price: closeOrder.price ?? null,
-		};
-		executedOrder = matchingEngine(order, false) ?? order;
-	});
+	let setCacheHere = false;
+	try {
+		await runExchangeOperation(async () => {
+			if (scopedKey) {
+				const cached = closePositionIdempotencyCache.get(scopedKey);
+				if (cached) {
+					executedOrder = cached.order;
+					return;
+				}
+			}
+
+			const { closeOrder } = await validateAndBuildClosePositionOrder(userId, positionId, options);
+			const order: Order = {
+				...closeOrder,
+				createdAt: new Date(Date.now()),
+				updatedAt: new Date(Date.now()),
+				status: Order_Status.OPEN,
+				filled_quantity: 0,
+				average_filled_price: 0,
+				id: uuid(),
+				userId,
+				price: closeOrder.price ?? null,
+			};
+			executedOrder = matchingEngine(order, false) ?? order;
+
+			if (scopedKey) {
+				closePositionIdempotencyCache.set(scopedKey, {
+					timestamp: Date.now(),
+					order: executedOrder,
+				});
+				setCacheHere = true;
+			}
+		});
+	} catch (err) {
+		if (scopedKey && setCacheHere) {
+			closePositionIdempotencyCache.delete(scopedKey);
+		}
+		throw err;
+	}
 	return executedOrder!;
 }
 

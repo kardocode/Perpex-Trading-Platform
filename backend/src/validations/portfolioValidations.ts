@@ -83,6 +83,7 @@ export const closePositionBodyValidation = z
 			.positive("Price must be greater than zero.")
 			.finite("Price must be a finite number.")
 			.optional(),
+		idempotencyKey: z.string().trim().min(1).max(128).optional(),
 	})
 	.superRefine((obj, ctx) => {
 		if (obj.type === Order_Type.LIMIT && obj.price === undefined) {

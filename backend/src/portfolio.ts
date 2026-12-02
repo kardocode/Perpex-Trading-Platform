@@ -762,10 +762,23 @@ export async function getPortfolioTradeHistory(
 
 	for (const trade of trades) {
 		const symbol = trade.asset?.symbol ?? tryGetSymbol(trade.assetId);
-		const feeRecords = trade.financial_records ?? [];
+		const records = (trade.financial_records ?? []) as Array<{
+			type?: Financial_Record_Type;
+			amount: number;
+		}>;
+		const feeRecords = records.filter(
+			(record) => !record.type || record.type === Financial_Record_Type.TRADING_FEE
+		);
+		const pnlRecords = records.filter(
+			(record) => record.type === Financial_Record_Type.REALIZED_PNL
+		);
 		const fees =
 			feeRecords.length > 0
 				? feeRecords.reduce((total, record) => total + Math.abs(record.amount), 0)
+				: null;
+		const realizedPnl =
+			pnlRecords.length > 0
+				? pnlRecords.reduce((total, record) => total + record.amount, 0)
 				: null;
 
 		const isSelfTrade = trade.buyerId === userId && trade.sellerId === userId;
@@ -779,6 +792,7 @@ export async function getPortfolioTradeHistory(
 				executionPrice: trade.price,
 				quantity: trade.quantity,
 				fees,
+				realizedPnl,
 				timestamp: trade.createdAt,
 			});
 		}
@@ -792,6 +806,7 @@ export async function getPortfolioTradeHistory(
 				executionPrice: trade.price,
 				quantity: trade.quantity,
 				fees,
+				realizedPnl,
 				timestamp: trade.createdAt,
 			});
 		}

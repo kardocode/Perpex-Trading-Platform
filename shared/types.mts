@@ -137,7 +137,20 @@ export type PortfolioTradeHistoryItem = {
 	executionPrice: number;
 	quantity: number;
 	fees: number | null;
+	realizedPnl: number | null;
 	timestamp: Date;
+};
+
+export type ClosePositionRequest = {
+	quantity?: number;
+	type?: Order_Type;
+	price?: number;
+	idempotencyKey?: string;
+};
+
+export type ClosePositionResponse = {
+	message: string;
+	order: PlaceOrder;
 };
 
 export type UserIdentity = {

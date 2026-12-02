@@ -635,9 +635,12 @@ export function getUserTradeHistoryFromDB(
 			financial_records: {
 				where: {
 					userId,
-					type: Financial_Record_Type.TRADING_FEE,
+					type: {
+						in: [Financial_Record_Type.TRADING_FEE, Financial_Record_Type.REALIZED_PNL],
+					},
 				},
 				select: {
+					type: true,
 					amount: true,
 				},
 			},
