@@ -18,6 +18,7 @@ let mockSeededUsers: Array<any> = [];
 let mockOpenOrders: Array<any> = [];
 const mockDbPortfolios = new Map<string, any>();
 const mockDbFinancialRecords = new Map<string, Array<any>>();
+const mockDbPositions = new Map<string, any>();
 const dbRecordedCalls: Array<{ op: string; args: any[] }> = [];
 
 const noOp = () => Promise.resolve(null);
@@ -59,16 +60,115 @@ mock.module("../database.js", {
 		},
 		addPositionToDB: (pos: any) => {
 			dbRecordedCalls.push({ op: "addPositionToDB", args: [pos] });
+			mockDbPositions.set(pos.id, { ...pos });
 			return Promise.resolve(pos);
 		},
 		updatePositionInDB: (pos: any) => {
 			dbRecordedCalls.push({ op: "updatePositionInDB", args: [pos] });
+			mockDbPositions.set(pos.id, { ...pos });
 			return Promise.resolve(pos);
 		},
 		deletePositionFromDB: (pos: any) => {
 			dbRecordedCalls.push({ op: "deletePositionFromDB", args: [pos] });
+			mockDbPositions.delete(pos.id);
 			return Promise.resolve(pos);
 		},
+		getPositionByIdFromDB: async (positionId: string) => mockDbPositions.get(positionId) ?? null,
+		getClosedPositionsByUserFromDB: async (userId: string) =>
+			Array.from(mockDbPositions.values()).filter((p) => p.userId === userId && p.quantity <= 0),
+		ensurePortfolioInDB: async (user: any) => {
+			let pf = mockDbPortfolios.get(user.id);
+			if (!pf) {
+				pf = {
+					id: user.portfolioId ?? `pf-${user.id}`,
+					userId: user.id,
+					account_balance: user.usdc,
+					available_balance: user.usdc,
+					locked_margin: 0,
+					maintenance_margin: 0,
+					realized_pnl: 0,
+					unrealized_pnl: 0,
+					total_deposited: user.total_deposit ?? 0,
+					total_withdrawn: 0,
+					total_fees_paid: 0,
+					total_funding_paid: 0,
+					createdAt: new Date(),
+					updatedAt: new Date(),
+				};
+				mockDbPortfolios.set(user.id, pf);
+			}
+			return pf;
+		},
+		syncPortfolioInDB: async (input: any) => {
+			const existing = mockDbPortfolios.get(input.userId);
+			const updated = existing
+				? {
+						...existing,
+						account_balance: input.accountBalance,
+						available_balance: input.availableBalance,
+						locked_margin: input.lockedMargin,
+						maintenance_margin: input.maintenanceMargin,
+						unrealized_pnl: input.unrealizedPnl,
+						realized_pnl: existing.realized_pnl + (input.realizedPnlDelta ?? 0),
+						total_deposited: existing.total_deposited + (input.depositedDelta ?? 0),
+						total_withdrawn: existing.total_withdrawn + (input.withdrawnDelta ?? 0),
+						total_fees_paid: existing.total_fees_paid + (input.feesPaidDelta ?? 0),
+						total_funding_paid: existing.total_funding_paid + (input.fundingPaidDelta ?? 0),
+						updatedAt: new Date(),
+				  }
+				: {
+						id: input.portfolioId ?? `pf-${input.userId}`,
+						userId: input.userId,
+						account_balance: input.accountBalance,
+						available_balance: input.availableBalance,
+						locked_margin: input.lockedMargin,
+						maintenance_margin: input.maintenanceMargin,
+						unrealized_pnl: input.unrealizedPnl,
+						realized_pnl: input.realizedPnlDelta ?? 0,
+						total_deposited: input.initialTotalDeposited ?? input.depositedDelta ?? 0,
+						total_withdrawn: input.withdrawnDelta ?? 0,
+						total_fees_paid: input.feesPaidDelta ?? 0,
+						total_funding_paid: input.fundingPaidDelta ?? 0,
+						createdAt: new Date(),
+						updatedAt: new Date(),
+				  };
+			mockDbPortfolios.set(input.userId, updated);
+			return updated;
+		},
+		findExistingTradeFinancialRecordInDB: async (params: any) => {
+			const records = mockDbFinancialRecords.get(params.userId) ?? [];
+			return (
+				records.find(
+					(r) =>
+						r.tradeId === params.tradeId &&
+						r.userId === params.userId &&
+						(params.orderId === undefined || r.orderId === params.orderId) &&
+						(params.type === undefined || r.type === params.type)
+				) ?? null
+			);
+		},
+		createFinancialRecordInDB: async (record: any) => {
+			const records = mockDbFinancialRecords.get(record.userId) ?? [];
+			if (record.tradeId) {
+				const existing = records.find(
+					(r) =>
+						r.tradeId === record.tradeId &&
+						r.userId === record.userId &&
+						(r.orderId ?? null) === (record.orderId ?? null) &&
+						r.type === record.type
+				);
+				if (existing) return null;
+			}
+			const created = {
+				id: record.id ?? `fr-${records.length + 1}`,
+				...record,
+				createdAt: new Date(),
+			};
+			records.push(created);
+			mockDbFinancialRecords.set(record.userId, records);
+			return created;
+		},
+		depositInDB: async () => null,
 		addTradeToDB: (trade: any) => {
 			dbRecordedCalls.push({ op: "addTradeToDB", args: [trade] });
 			return Promise.resolve(trade);
@@ -106,6 +206,8 @@ mock.module("../store/candleStore.js", {
 			close: 100,
 			volume: 0,
 		}),
+		snapshotCandles: () => null,
+		restoreCandles: () => {},
 	},
 });
 
@@ -148,6 +250,7 @@ describe("Portfolio Calculation & PnL Service (Issue #3)", () => {
 		mockMarkPrices.clear();
 		mockDbPortfolios.clear();
 		mockDbFinancialRecords.clear();
+		mockDbPositions.clear();
 		dbRecordedCalls.length = 0;
 		mockOpenOrders = [];
 		mockSeededUsers = [

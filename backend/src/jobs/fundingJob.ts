@@ -1,14 +1,21 @@
 import configData from "../../../shared/config.mjs";
 import { getOrderbook } from "../store/orderbookStore.js";
-import { Asset } from "../generated/prisma/index.js";
+import { Asset, Financial_Record_Type } from "../generated/prisma/index.js";
 import { Orders } from "../types.js";
 import { getMarkPrice } from "../store/priceStore.js";
 import cron from 'node-cron';
 import { getAllAssets } from "../store/assetStore.js";
 import { addAccountMetricResponse, respondToFundingRateSubscribers } from "../webSocket/utils.js";
 import { getAllUsers } from "../store/userStore.js";
-import { databaseActions, runExchangeOperation } from "../exchangeController.js";
+import {
+	queueFinancialRecordAction,
+	queueUserAction,
+	recordPortfolioDelta,
+	runExchangeOperation,
+	touchUserPortfolioDelta,
+} from "../exchangeController.js";
 import { updateUserAfterFunding } from "../database.js";
+import { buildFinancialRecordAction } from "../portfolio.js";
 
 const IMN = configData.impact_margin_notional;
 const fundingInterval = configData.funding_interval_in_seconds;
@@ -112,21 +119,61 @@ export function initializeFundingMechanism(){
 
                         const position = user.positions.get(asset.id);
                         if(position){
-                            if(((fundingRate<0) && (position.side==="BID")) || ((fundingRate>=0) && (position.side==="ASK"))){ // will recieve usdc
-                                user.usdc+=position.average_price*position.quantity*Math.abs(fundingRate);
-                            } else { // will pay usdc
+                            const initialBalance = user.usdc;
+                            const initialTotalDeposited = user.total_deposit;
+                            touchUserPortfolioDelta(user, initialBalance, initialTotalDeposited);
 
-                                const fundingAmount = position.average_price*position.quantity*Math.abs(fundingRate);
+                            let cashDelta = 0;
+                            let fundingPaid = 0;
+                            const fundingAmount = position.average_price*position.quantity*Math.abs(fundingRate);
+
+                            if(((fundingRate<0) && (position.side==="BID")) || ((fundingRate>=0) && (position.side==="ASK"))){ // will recieve usdc
+                                user.usdc += fundingAmount;
+                                cashDelta = fundingAmount;
+                            } else { // will pay usdc
                                 if(user.usdc>=fundingAmount){
                                     user.usdc-=fundingAmount;
+                                    cashDelta = -fundingAmount;
+                                    fundingPaid = fundingAmount;
                                 } else {
-                                    user.funding_unpaid = fundingAmount-user.usdc;
+                                    cashDelta = -user.usdc;
+                                    fundingPaid = user.usdc;
+                                    user.funding_unpaid += fundingAmount - user.usdc;
                                     user.usdc = 0;
                                 }
                             }
+
+                            if (cashDelta !== 0) {
+                                recordPortfolioDelta(
+                                    user,
+                                    {
+                                        realizedPnlDelta: cashDelta,
+                                        fundingPaidDelta: fundingPaid,
+                                    },
+                                    { initialBalance, initialTotalDeposited }
+                                );
+                                queueFinancialRecordAction(
+                                    buildFinancialRecordAction(
+                                        {
+                                            userId,
+                                            portfolioId: user.portfolioId ?? null,
+                                            assetId: asset.id,
+                                            positionId: position.id,
+                                            type: Financial_Record_Type.FUNDING,
+                                            amount: cashDelta,
+                                            balance_after: user.usdc,
+                                            description: `Funding settlement for ${asset.symbol}`,
+                                            initialAccountBalance: initialBalance,
+                                            initialTotalDeposited,
+                                        },
+                                        user
+                                    )
+                                );
+                            }
+                            const userSnapshot = { ...user };
+                            queueUserAction((tx) => updateUserAfterFunding(userSnapshot, tx));
+                            addAccountMetricResponse(user);
                         }
-                        databaseActions.push(()=>updateUserAfterFunding(user));
-                        addAccountMetricResponse(user);
                     }
                 }
             })

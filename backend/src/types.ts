@@ -31,6 +31,7 @@ export interface Candle {
 export type userWithoutPassword = Omit<User, "password">;
 
 export type extendedUser = userWithoutPassword & {
+	portfolioId?: string | null;
 	maintenanceMargin: number;
 	initialMargin: number;
 	orderMargin: number;

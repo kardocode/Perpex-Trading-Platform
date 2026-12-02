@@ -7,6 +7,45 @@ import createRBTree from "functional-red-black-tree";
 
 let orderbooks: Map<Asset["id"], OrderBook>;
 
+function createAskTree() {
+    return createRBTree<OrderWithRequiredPrice, null>((key1: OrderWithRequiredPrice, key2: OrderWithRequiredPrice) => {
+        if (key1.price === key2.price) {
+            if (key1.createdAt < key2.createdAt) {
+                return -1;
+            } else if (key1.createdAt > key2.createdAt) {
+                return 1;
+            } else {
+                return 0;
+            }
+        }
+        if (key1.price < key2.price) {
+            return -1;
+        } else {
+            return 1;
+        }
+    });
+}
+
+function createBidTree() {
+    return createRBTree<OrderWithRequiredPrice, null>((key1: OrderWithRequiredPrice, key2: OrderWithRequiredPrice) => {
+        if (key1.price === key2.price) {
+            if (key1.createdAt < key2.createdAt) {
+                return -1;
+            } else if (key1.createdAt > key2.createdAt) {
+                return 1;
+            } else {
+                return 0;
+            }
+        }
+        if (key1.price > key2.price) {
+            // only difference in ask and bid is the comparison operator.
+            return -1;
+        } else {
+            return 1;
+        }
+    });
+}
+
 export async function initializeOrderbooks() {
 
     orderbooks = new Map<Asset["id"], OrderBook>(
@@ -14,40 +53,8 @@ export async function initializeOrderbooks() {
             getAllAssets().map(async (asset: Asset) => {
                 const orders = await getOpenOrdersByAssetFromDB(asset);
                 
-                let askOrders = createRBTree<OrderWithRequiredPrice, null>((key1: OrderWithRequiredPrice, key2: OrderWithRequiredPrice) => {
-                    if (key1.price === key2.price) {
-                        if (key1.createdAt < key2.createdAt) {
-                            return -1;
-                        } else if (key1.createdAt > key2.createdAt) {
-                            return 1;
-                        } else {
-                            return 0;
-                        }
-                    }
-                    if (key1.price < key2.price) {
-                        return -1;
-                    } else {
-                        return 1;
-                    }
-                });
-
-                let bidOrders = createRBTree<OrderWithRequiredPrice, null>((key1: OrderWithRequiredPrice, key2: OrderWithRequiredPrice) => {
-                    if (key1.price === key2.price) {
-                        if (key1.createdAt < key2.createdAt) {
-                            return -1;
-                        } else if (key1.createdAt > key2.createdAt) {
-                            return 1;
-                        } else {
-                            return 0;
-                        }
-                    }
-                    if (key1.price > key2.price) {
-                        // only difference in ask and bid is the comparison operator.
-                        return -1;
-                    } else {
-                        return 1;
-                    }
-                });
+                let askOrders = createAskTree();
+                let bidOrders = createBidTree();
 
                 for (let order of orders) {
                     if (order.side === Side.ASK) {
@@ -165,6 +172,54 @@ export function addOrderToOrderbook(order: OrderWithRequiredPrice) {
     } else {
         const bidOrderbook = orderbooks.get(order.assetId)?.bidOrderbook!;
 		bidOrderbook.orders = bidOrderbook.orders!.insert(order, null);
+    }
+}
+
+export type OrderbooksSnapshot = Map<
+    Asset["id"],
+    { askOrders: OrderWithRequiredPrice[]; bidOrders: OrderWithRequiredPrice[] }
+>;
+
+export function snapshotOrderbooks(): OrderbooksSnapshot {
+    const snapshot: OrderbooksSnapshot = new Map();
+    if (!orderbooks) return snapshot;
+
+    for (const [assetId, ob] of orderbooks) {
+        snapshot.set(assetId, {
+            askOrders: ob.askOrderbook.orders.keys.map((o) => ({
+                ...o,
+                createdAt: new Date(o.createdAt),
+                updatedAt: new Date(o.updatedAt),
+            })),
+            bidOrders: ob.bidOrderbook.orders.keys.map((o) => ({
+                ...o,
+                createdAt: new Date(o.createdAt),
+                updatedAt: new Date(o.updatedAt),
+            })),
+        });
+    }
+    return snapshot;
+}
+
+export function restoreOrderbooks(
+    snapshot: OrderbooksSnapshot,
+    orderLookup?: Map<OrderWithRequiredPrice["id"], OrderWithRequiredPrice>
+) {
+    if (!orderbooks) return;
+    for (const [assetId, { askOrders, bidOrders }] of snapshot) {
+        let askTree = createAskTree();
+        for (const order of askOrders) {
+            askTree = askTree.insert(orderLookup?.get(order.id) ?? order, null);
+        }
+        let bidTree = createBidTree();
+        for (const order of bidOrders) {
+            bidTree = bidTree.insert(orderLookup?.get(order.id) ?? order, null);
+        }
+        orderbooks.set(assetId, {
+            asset: assetId,
+            askOrderbook: { side: Side.ASK, orders: askTree },
+            bidOrderbook: { side: Side.BID, orders: bidTree },
+        });
     }
 }
 
